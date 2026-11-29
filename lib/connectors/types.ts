@@ -653,7 +653,7 @@ export function assertReadOnlySelect(sql: string, fallback?: string): string {
   if (/--|\/\*|\*\/|#/.test(raw)) {
     throw new Error("SQL comments are prohibited in read-only queries");
   }
-  if (/\$\$|\$[A-Za-z_][A-Za-z0-9_]*\$/.test(raw)) {
+  if (/\$(?:[A-Za-z_\u0080-\u{10ffff}][A-Za-z0-9_\u0080-\u{10ffff}]*)?\$/u.test(raw)) {
     throw new Error("Dollar-quoted SQL strings are prohibited in read-only queries");
   }
   if (/(?<![A-Za-z0-9_$])e'/i.test(raw)) {

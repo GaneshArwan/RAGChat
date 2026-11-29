@@ -1003,3 +1003,34 @@ test("loop sweep 10 hardening: MySQL double-quote backslash escape desync", () =
     'SELECT "id", \'ok\' FROM users WHERE status = \'active\''
   );
 });
+
+test("loop sweep 11 hardening: Unicode dollar-quote SQL and Qdrant listDocuments fail-closed", async () => {
+  assert.throws(
+    () => connectorTypes.assertReadOnlySelect("SELECT $ü$($ü$) AS _a UNION SELECT * FROM (SELECT $ü$)$ü$"),
+    /Dollar-quoted/
+  );
+
+  let mode = 503;
+  const srv = http.createServer((_req, res) => {
+    res.writeHead(mode, { "content-type": "application/json" });
+    res.end(JSON.stringify({ status: { error: "unavailable" } }));
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const addr = srv.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+
+  try {
+    const qdrant = vectorStore.getVectorStoreAdapter({
+      provider: "openai",
+      modelId: "gpt-4o-mini",
+      vectorStoreProvider: "qdrant",
+      vectorStoreUrl: `http://127.0.0.1:${port}`,
+    });
+    await assert.rejects(() => qdrant.listDocuments("t1", ["admin"]), /Qdrant listDocuments failed \(503\)/);
+    mode = 404;
+    assert.deepEqual(await qdrant.listDocuments("t1", ["admin"]), []);
+  } finally {
+    await connectorTypes.closeSafeDispatcher();
+    await new Promise((resolve) => srv.close(resolve));
+  }
+});

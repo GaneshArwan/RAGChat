@@ -429,7 +429,8 @@ export class QdrantAdapter implements IVectorStoreAdapter {
       );
       if (!res.ok) {
         await res.body?.cancel().catch(() => {});
-        break;
+        if (res.status === 404 && page === 0) return [];
+        throw new Error(`Qdrant listDocuments failed (${res.status})`);
       }
       const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
       const points = Array.isArray(data?.result?.points) ? data.result.points : [];
