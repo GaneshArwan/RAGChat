@@ -1,13 +1,62 @@
 import { ConnectorDocument, ConnectorPayload, safeFetch, sanitizeConnectorSourceName } from "./types";
 
+function stripGraphqlCommentsAndStrings(src: string): string {
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === "#") {
+      while (i < src.length && src[i] !== "\n") i++;
+      out += " ";
+      continue;
+    }
+    if (src.startsWith('"""', i)) {
+      i += 3;
+      while (i < src.length) {
+        if (src[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (src.startsWith('"""', i)) {
+          i += 3;
+          break;
+        }
+        i++;
+      }
+      out += " ";
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      while (i < src.length && src[i] !== "\r" && src[i] !== "\n") {
+        if (src[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (src[i] === '"') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      out += " ";
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 export function assertReadOnlyGraphql(query: string): string {
   const trimmed = (query || "").trim();
   if (!trimmed) throw new Error("GraphQL query is required");
-  const stripped = trimmed
-    .replace(/"""[\s\S]*?"""/g, " ")
-    .replace(/"(?:\\.|[^"\\])*"/g, " ")
-    .replace(/#[^\r\n]*/g, " ");
+  const stripped = stripGraphqlCommentsAndStrings(trimmed);
   if (/\b(mutation|subscription)\b/i.test(stripped)) {
+    throw new Error("Only read-only GraphQL queries are permitted");
+  }
+  const head = stripped.trim();
+  if (!head || !/^(?:\{|query\b|fragment\b)/i.test(head)) {
     throw new Error("Only read-only GraphQL queries are permitted");
   }
   return trimmed;

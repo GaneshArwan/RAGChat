@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import Redis from "ioredis";
-import { isSafeHost } from "../config";
-import { ConnectorDocument, ConnectorPayload, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { canUseServerEnvCreds, isSafeHost } from "../config";
+import { assertSafeHostDns, ConnectorDocument, ConnectorPayload, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export function unwrapFirestoreValue(val: any): any {
   if (!val || typeof val !== "object") return val;
@@ -42,8 +42,12 @@ export function unwrapDynamoValue(val: any): any {
 }
 
 export async function fetchSupabaseConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
-  const baseUrl = (input.baseUrl?.trim() || process.env.SUPABASE_URL || "").replace(/\/+$/, "");
-  const apiKey = input.apiToken?.trim() || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || "";
+  const envBase = process.env.SUPABASE_URL || "";
+  const baseUrl = (input.baseUrl?.trim() || envBase).replace(/\/+$/, "");
+  const allowEnv = canUseServerEnvCreds(input.baseUrl, envBase);
+  const apiKey =
+    input.apiToken?.trim() ||
+    (allowEnv ? process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || "" : "");
   const tableName = input.tableName?.trim() || input.query?.trim();
   if (!baseUrl || !apiKey || !tableName || !/^[a-zA-Z0-9_]+$/.test(tableName)) {
     throw new Error("Supabase URL, API Key, and valid Table Name are required");
@@ -70,9 +74,12 @@ export async function fetchSupabaseConnector(input: ConnectorPayload): Promise<C
 }
 
 export async function fetchElasticsearchConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
-  const baseUrl = (input.baseUrl?.trim() || process.env.ELASTICSEARCH_URL || "").replace(/\/+$/, "");
+  const envBase = process.env.ELASTICSEARCH_URL || "";
+  const baseUrl = (input.baseUrl?.trim() || envBase).replace(/\/+$/, "");
   const indexName = input.indexName?.trim() || input.query?.trim() || "_all";
-  const token = input.apiToken?.trim() || process.env.ELASTICSEARCH_API_KEY || "";
+  const token =
+    input.apiToken?.trim() ||
+    (canUseServerEnvCreds(input.baseUrl, envBase) ? process.env.ELASTICSEARCH_API_KEY || "" : "");
   const email = input.email?.trim() || "";
   if (!baseUrl) throw new Error("Elasticsearch / OpenSearch URL is required");
 
@@ -142,8 +149,9 @@ export async function fetchFirestoreConnector(input: ConnectorPayload): Promise<
 export async function fetchDynamoDbConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const tableName = input.tableName?.trim();
   const region = input.region?.trim() || process.env.AWS_REGION || "us-east-1";
-  const accessKeyId = input.accessKeyId?.trim() || process.env.AWS_ACCESS_KEY_ID || "";
-  const secretAccessKey = input.secretAccessKey?.trim() || process.env.AWS_SECRET_ACCESS_KEY || "";
+  const allowEnvAws = canUseServerEnvCreds(input.endpoint, process.env.DYNAMODB_ENDPOINT);
+  const accessKeyId = input.accessKeyId?.trim() || (allowEnvAws ? process.env.AWS_ACCESS_KEY_ID || "" : "");
+  const secretAccessKey = input.secretAccessKey?.trim() || (allowEnvAws ? process.env.AWS_SECRET_ACCESS_KEY || "" : "");
   const endpointBase = (input.endpoint?.trim() || `https://dynamodb.${region}.amazonaws.com`).replace(/\/+$/, "");
 
   if (!tableName || !accessKeyId || !secretAccessKey) {
@@ -236,8 +244,11 @@ export async function fetchRedisDbConnector(input: ConnectorPayload): Promise<Co
   if (!["redis:", "rediss:"].includes(parsed.protocol)) {
     throw new Error("Invalid Redis URL protocol");
   }
-  if (input.connectionString?.trim() && !isSafeHost(parsed.hostname)) {
-    throw new Error("Redis host is blocked by network safety policy");
+  if (input.connectionString?.trim()) {
+    if (!isSafeHost(parsed.hostname)) {
+      throw new Error("Redis host is blocked by network safety policy");
+    }
+    await assertSafeHostDns(parsed.hostname);
   }
 
   const pattern = input.keyPattern?.trim() || "*";

@@ -2,6 +2,7 @@ import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { AppConfig } from "./config";
+import { safeFetch } from "./connectors/types";
 
 export function getModelProvider(config: AppConfig) {
   switch (config.provider) {
@@ -21,6 +22,7 @@ export function getModelProvider(config: AppConfig) {
       return createOpenAI({
         apiKey: config.apiKey || "local",
         baseURL: config.baseUrl,
+        fetch: (url, init) => safeFetch(String(url), init, 30000),
       })(config.modelId);
     default:
       throw new Error(`Unsupported provider: ${config.provider}`);

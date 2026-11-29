@@ -1,3 +1,4 @@
+import { canUseServerEnvCreds } from "../config";
 import { ConnectorDocument, ConnectorPayload, htmlToText, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 function extractNotionRichText(richText: any[]): string {
@@ -70,9 +71,11 @@ export async function fetchNotionConnector(input: ConnectorPayload): Promise<Con
 }
 
 export async function fetchConfluenceConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
-  const baseUrl = (input.baseUrl?.trim() || process.env.CONFLUENCE_BASE_URL || "").replace(/\/+$/, "");
-  const email = input.email?.trim() || process.env.CONFLUENCE_EMAIL || "";
-  const token = input.apiToken?.trim() || process.env.CONFLUENCE_API_TOKEN || "";
+  const envBase = process.env.CONFLUENCE_BASE_URL || "";
+  const baseUrl = (input.baseUrl?.trim() || envBase).replace(/\/+$/, "");
+  const allowEnv = canUseServerEnvCreds(input.baseUrl, envBase);
+  const email = input.email?.trim() || (allowEnv ? process.env.CONFLUENCE_EMAIL || "" : "");
+  const token = input.apiToken?.trim() || (allowEnv ? process.env.CONFLUENCE_API_TOKEN || "" : "");
 
   if (!baseUrl || !token) {
     throw new Error("Confluence Base URL and API Token are required");

@@ -7,7 +7,7 @@ import { Document } from "@langchain/core/documents";
 import { wrapWithProviderCache } from "@/lib/cache";
 import { sanitizeLog, isSafeFilename, getClientIp } from "@/lib/validation";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
-import { computeGroundedness, recordAuditEvent, redactPii } from "@/lib/security";
+import { computeGroundedness, recordAuditEvent, redactPii, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
 import {
   dedupeDocs,
@@ -24,7 +24,7 @@ const MessagePartSchema = z.looseObject({
 });
 
 const MessageSchema = z.object({
-  role: z.enum(["user", "assistant", "system"]),
+  role: z.enum(["user", "assistant"]),
   content: z.string().optional(),
   parts: z.array(MessagePartSchema).optional(),
 });
@@ -122,6 +122,14 @@ export async function POST(req: Request) {
 
     const auth = resolveAuthContext(req, config.tenantId, config.userRoles);
     if (!auth) {
+      recordAuditEvent({
+        action: "auth_denied",
+        tenantId: config.tenantId || "unknown",
+        roles: [],
+        actorIp: ip,
+        details: { endpoint: "/api/chat", reason: "invalid_jwt" },
+        status: "blocked",
+      });
       return jsonError("Unauthorized: invalid or missing JWT", 401);
     }
 
@@ -275,7 +283,7 @@ export async function POST(req: Request) {
               onFinish: ({ text }) => {
                 const groundedness = computeGroundedness(text, fullSources);
                 writer.write({ type: 'data-custom', data: { type: 'groundedness', groundedness } });
-                if (config.enableAuditLog !== false) {
+                if (shouldRecordAudit(config.enableAuditLog, auth.authMode)) {
                   recordAuditEvent({
                     action: "query",
                     tenantId,

@@ -7,7 +7,7 @@ import { rateLimit } from "@/lib/rate-limit";
 import { getClientIp, isSafeFilename, sanitizeLog } from "@/lib/validation";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { executeRetrievalPipeline, formatNumberedContext } from "@/lib/rag-pipeline";
-import { checkBearerAuth, computeGroundedness, recordAuditEvent, redactPii } from "@/lib/security";
+import { checkBearerAuth, computeGroundedness, recordAuditEvent, redactPii, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
 
 const EnterpriseQuerySchema = z.object({
@@ -126,7 +126,7 @@ export async function POST(req: Request) {
       finalCount: contextDocs.length,
     };
 
-    if (config.enableAuditLog !== false) {
+    if (shouldRecordAudit(config.enableAuditLog, auth.authMode, true)) {
       recordAuditEvent({
         action: "query",
         tenantId,

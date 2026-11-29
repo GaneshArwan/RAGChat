@@ -414,3 +414,87 @@ test("connectors & safeFetch: Databricks default SQL passes and safeFetch blocks
     process.env.NODE_ENV = prevEnv;
   }
 });
+
+test("cold-start security: canUseServerEnvCreds, extended isSafeHost, GraphQL smuggling, SQL backslash escape", () => {
+  assert.equal(config.canUseServerEnvCreds(undefined, "https://env.example"), true);
+  assert.equal(config.canUseServerEnvCreds("https://attacker.example", "https://env.example"), false);
+  assert.equal(config.canUseServerEnvCreds("https://env.example/sub", "https://env.example:443"), true);
+
+  const prevEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = "production";
+  try {
+    assert.equal(config.isSafeHost("redis"), false);
+    assert.equal(config.isSafeHost("worker"), false);
+    assert.equal(config.isSafeHost("2130706433"), false);
+    assert.equal(config.isSafeHost("127.1"), false);
+    assert.equal(config.isSafeHost("0:0:0:0:0:ffff:127.0.0.1"), false);
+    assert.equal(config.isSafeHost("api.qdrant.io"), true);
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+  }
+
+  assert.throws(() => universal.assertReadOnlyGraphql('# "\nmutation { deleteAllUsers }\n# "'));
+  assert.throws(() => universal.assertReadOnlyGraphql('# """\nmutation { deleteAllUsers }\n# """'));
+  assert.equal(universal.assertReadOnlyGraphql('{ users { id name } }'), "{ users { id name } }");
+
+  assert.throws(() => connectorTypes.assertReadOnlySelect("SELECT '\\\\') OR (1=1"));
+  assert.throws(() => connectorTypes.assertReadOnlySelect("SELECT pg_read_binary_file('/etc/passwd')"));
+});
+
+test("cold-start RBAC & audit: clampWriteRoles, getProtectedFilenames, shouldRecordAudit, and audit hydration", async () => {
+  assert.deepEqual(
+    security.clampWriteRoles(["admin", "member"], { roles: ["member"], authMode: "jwt-verified" }),
+    ["member"]
+  );
+  assert.deepEqual(
+    security.clampWriteRoles(["admin"], { roles: ["member"], authMode: "jwt-verified" }),
+    ["member"]
+  );
+
+  const fakeAdapter = {
+    async listDocuments(_tenantId, roles) {
+      return roles.includes("admin") ? ["public.pdf", "board.pdf"] : ["public.pdf"];
+    },
+  };
+  const protectedSet = await security.getProtectedFilenames(fakeAdapter, "acme", ["member"]);
+  assert.equal(protectedSet.has("board.pdf"), true);
+  assert.equal(protectedSet.has("public.pdf"), false);
+
+  assert.equal(security.shouldRecordAudit(false, "jwt-verified", false), true);
+  assert.equal(security.shouldRecordAudit(false, "byok-dev", true), true);
+
+  const tmpAudit = path.join(os.tmpdir(), `ragchat-audit-${Date.now()}.jsonl`);
+  fs.writeFileSync(
+    tmpAudit,
+    JSON.stringify({
+      id: "pre-restart-1",
+      timestamp: "2026-11-29T00:00:00.000Z",
+      action: "query",
+      tenantId: "audit-tenant",
+      roles: ["admin"],
+      actorIp: "1.2.3.4",
+      details: { test: true },
+      status: "success",
+    }) + "\n",
+    "utf8"
+  );
+  const prevAudit = process.env.AUDIT_LOG_FILE;
+  process.env.AUDIT_LOG_FILE = tmpAudit;
+  try {
+    security.recordAuditEvent({
+      action: "ingest",
+      tenantId: "audit-tenant",
+      roles: ["admin"],
+      actorIp: "1.2.3.4",
+      details: { postRestart: true },
+      status: "success",
+    });
+    const events = security.getAuditEvents("audit-tenant", 50);
+    assert.ok(events.some(e => e.id === "pre-restart-1"));
+    assert.ok(events.some(e => e.details?.postRestart === true));
+  } finally {
+    if (prevAudit === undefined) delete process.env.AUDIT_LOG_FILE;
+    else process.env.AUDIT_LOG_FILE = prevAudit;
+    fs.rmSync(tmpAudit, { force: true });
+  }
+});

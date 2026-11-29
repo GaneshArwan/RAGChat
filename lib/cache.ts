@@ -1,7 +1,8 @@
 import { GoogleAICacheManager } from "@google/generative-ai/server";
 import { Redis as UpstashRedis } from "@upstash/redis";
 import Redis, { RedisOptions } from "ioredis";
-import { AppConfig, validateSafeUrl, isSafeHost } from "./config";
+import { AppConfig, canUseServerEnvCreds, validateSafeUrl, isSafeHost } from "./config";
+import { assertSafeHostDns } from "./connectors/types";
 import crypto from "crypto";
 import { sanitizeLog } from "./validation";
 
@@ -49,7 +50,7 @@ class StandardDriver implements IRedisClient {
   close() { this.client.disconnect(); }
 }
 
-function getRedisClient(config: AppConfig): IRedisClient | null {
+async function getRedisClient(config: AppConfig): Promise<IRedisClient | null> {
   if (config.useRedis === false) {
     const envRedisUrl = process.env.REDIS_URL?.trim();
     if (envRedisUrl) {
@@ -69,12 +70,23 @@ function getRedisClient(config: AppConfig): IRedisClient | null {
   const token = config.redisToken;
 
   if (provider === "upstash") {
-    const finalUrl = url || process.env.UPSTASH_REDIS_REST_URL;
-    const finalToken = token || process.env.UPSTASH_REDIS_REST_TOKEN;
+    const envUpstashUrl = process.env.UPSTASH_REDIS_REST_URL;
+    const finalUrl = url || envUpstashUrl;
+    const finalToken =
+      token ||
+      (canUseServerEnvCreds(url, envUpstashUrl) ? process.env.UPSTASH_REDIS_REST_TOKEN : undefined);
     if (finalUrl && finalToken) {
       if (!validateSafeUrl(finalUrl)) {
         console.error("[Cache] Invalid or unsafe Upstash URL:", sanitizeLog(finalUrl));
         return null;
+      }
+      if (url) {
+        try {
+          await assertSafeHostDns(new URL(finalUrl).hostname);
+        } catch {
+          console.error("[Cache] Blocked Upstash DNS target:", sanitizeLog(finalUrl));
+          return null;
+        }
       }
       return new UpstashDriver(finalUrl, finalToken);
     }
@@ -86,11 +98,23 @@ function getRedisClient(config: AppConfig): IRedisClient | null {
         console.error("[Cache] Invalid or unsafe Redis connection URL:", sanitizeLog(url));
         return null;
       }
+      try {
+        await assertSafeHostDns(new URL(url).hostname);
+      } catch {
+        console.error("[Cache] Blocked Redis DNS target:", sanitizeLog(url));
+        return null;
+      }
       return new StandardDriver(url);
     }
     if (config.redisHost) {
       if (!isSafeHost(config.redisHost)) {
         console.error("[Cache] Unsafe Redis host:", sanitizeLog(config.redisHost));
+        return null;
+      }
+      try {
+        await assertSafeHostDns(config.redisHost);
+      } catch {
+        console.error("[Cache] Blocked Redis host DNS:", sanitizeLog(config.redisHost));
         return null;
       }
       const options: RedisOptions = {
@@ -116,7 +140,7 @@ function getContextHash(context: string, config: AppConfig): string {
 }
 
 async function getCachedResource(hash: string, config: AppConfig): Promise<{ resourceName: string, expiresAt: number } | null> {
-  const redis = getRedisClient(config);
+  const redis = await getRedisClient(config);
   if (redis) {
     try {
       const data = await redis.get<{ resourceName: string, expiresAt: number }>(`cache:${hash}`);
@@ -131,7 +155,7 @@ async function getCachedResource(hash: string, config: AppConfig): Promise<{ res
 
 async function registerCachedResource(hash: string, resourceName: string, ttlMs: number, config: AppConfig) {
   const data = { resourceName, expiresAt: Date.now() + ttlMs };
-  const redis = getRedisClient(config);
+  const redis = await getRedisClient(config);
   if (redis) {
     try {
       await redis.set(`cache:${hash}`, data, { px: ttlMs });

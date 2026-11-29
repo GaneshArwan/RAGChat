@@ -3,7 +3,7 @@ import { ConfigSchema } from "@/lib/config";
 import { rateLimit } from "@/lib/rate-limit";
 import { sanitizeLog, isSafeFilename, getClientIp } from "@/lib/validation";
 import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
-import { recordAuditEvent } from "@/lib/security";
+import { recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
 import { clearContentHash } from "@/lib/jobs";
 import { deleteGraphByDoc } from "@/lib/graph-rag";
@@ -21,12 +21,21 @@ export async function GET(req: Request) {
     }
 
     const { searchParams } = new URL(req.url);
+    const requestedTenant = searchParams.get("tenantId") || "default";
     const auth = resolveAuthContext(
       req,
-      searchParams.get("tenantId") || "default",
+      requestedTenant,
       searchParams.get("roles") || "member"
     );
     if (!auth) {
+      recordAuditEvent({
+        action: "auth_denied",
+        tenantId: requestedTenant,
+        roles: [],
+        actorIp: ip,
+        details: { endpoint: "/api/documents", method: "GET", reason: "invalid_jwt" },
+        status: "blocked",
+      });
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const tenantId = auth.tenantId;
@@ -90,6 +99,14 @@ export async function DELETE(req: Request) {
       validConfig?.userRoles || config?.userRoles
     );
     if (!auth) {
+      recordAuditEvent({
+        action: "auth_denied",
+        tenantId: validConfig?.tenantId || config?.tenantId || "unknown",
+        roles: [],
+        actorIp: ip,
+        details: { endpoint: "/api/documents", method: "DELETE", reason: "invalid_jwt" },
+        status: "blocked",
+      });
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const tenantId = auth.tenantId;
@@ -109,7 +126,7 @@ export async function DELETE(req: Request) {
     clearContentHash(tenantId, filename);
     deleteGraphByDoc(filename, tenantId);
 
-    if (validConfig?.enableAuditLog !== false) {
+    if (shouldRecordAudit(validConfig?.enableAuditLog, auth.authMode)) {
       recordAuditEvent({
         action: "delete",
         tenantId,

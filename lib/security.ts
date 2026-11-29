@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import fs from "node:fs";
+import path from "node:path";
 import { sanitizeLog } from "./validation";
 import { tokenize } from "./rag-pipeline";
 
@@ -103,7 +104,94 @@ export function hasDocumentAccess(
   return allowedList.some(role => normalizedUserRoles.includes(role));
 }
 
+export async function getProtectedFilenames(
+  adapter: { listDocuments: (tenantId: string, userRoles: string[]) => Promise<string[]> },
+  tenantId: string,
+  userRoles: string[]
+): Promise<Set<string>> {
+  const normalized = normalizeRoles(userRoles);
+  if (normalized.includes("admin")) return new Set();
+  const [allInTenant, accessible] = await Promise.all([
+    adapter.listDocuments(tenantId, ["admin"]),
+    adapter.listDocuments(tenantId, normalized),
+  ]);
+  const accessibleSet = new Set(accessible);
+  return new Set(allInTenant.filter(name => !accessibleSet.has(name)));
+}
+
+export function clampWriteRoles(
+  requestedRoles: string[] | undefined,
+  auth: { roles: string[]; authMode: "jwt-verified" | "byok-dev" }
+): string[] {
+  const authRoles = normalizeRoles(auth.roles);
+  if (auth.authMode !== "jwt-verified" || authRoles.includes("admin")) {
+    return requestedRoles ? normalizeRoles(requestedRoles) : authRoles;
+  }
+  if (!requestedRoles || requestedRoles.length === 0) {
+    return authRoles;
+  }
+  const allowedSet = new Set([...authRoles, "*"]);
+  const clamped = normalizeRoles(requestedRoles).filter(r => allowedSet.has(r));
+  return clamped.length > 0 ? clamped : authRoles;
+}
+
+export function shouldRecordAudit(
+  configEnableAuditLog: boolean | undefined,
+  authMode: "jwt-verified" | "byok-dev",
+  isHeadlessV1: boolean = false
+): boolean {
+  if (process.env.AUDIT_LOG_FILE?.trim() || authMode === "jwt-verified" || isHeadlessV1) {
+    return true;
+  }
+  return configEnableAuditLog !== false;
+}
+
+const MAX_AUDIT_READ_BYTES = 512 * 1024;
+const MAX_AUDIT_FILE_BYTES = 5 * 1024 * 1024;
+let hydratedAuditFile: string | null = null;
+
+function ensureAuditHydrated(): void {
+  const auditFile = process.env.AUDIT_LOG_FILE?.trim();
+  if (!auditFile || hydratedAuditFile === auditFile) return;
+  hydratedAuditFile = auditFile;
+  try {
+    if (!fs.existsSync(auditFile)) return;
+    const stat = fs.statSync(auditFile);
+    const readSize = Math.min(stat.size, MAX_AUDIT_READ_BYTES);
+    const startOffset = Math.max(0, stat.size - readSize);
+    const buf = Buffer.alloc(readSize);
+    const fd = fs.openSync(auditFile, "r");
+    try {
+      fs.readSync(fd, buf, 0, readSize, startOffset);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const text = buf.toString("utf8");
+    const lines = text.split(/\r?\n/).filter(Boolean);
+    const startIdx = startOffset > 0 && lines.length > 0 ? 1 : 0;
+    const recent = lines.slice(startIdx).slice(-MAX_AUDIT_EVENTS).reverse();
+    const seen = new Set(auditRingBuffer.map(e => e.id));
+    for (const line of recent) {
+      try {
+        const parsed = JSON.parse(line) as AuditEvent;
+        if (parsed?.id && parsed?.action && !seen.has(parsed.id)) {
+          auditRingBuffer.push(parsed);
+          seen.add(parsed.id);
+        }
+      } catch {
+        // Skip malformed JSONL line
+      }
+    }
+    if (auditRingBuffer.length > MAX_AUDIT_EVENTS) {
+      auditRingBuffer.length = MAX_AUDIT_EVENTS;
+    }
+  } catch {
+    // Ignore unreadable audit file
+  }
+}
+
 export function recordAuditEvent(event: Omit<AuditEvent, "id" | "timestamp">): AuditEvent {
+  ensureAuditHydrated();
   const entry: AuditEvent = {
     ...event,
     id: crypto.randomUUID(),
@@ -120,35 +208,25 @@ export function recordAuditEvent(event: Omit<AuditEvent, "id" | "timestamp">): A
     `[AUDIT] ${entry.timestamp} action=${entry.action} tenant=${entry.tenantId} status=${entry.status} details=${sanitizedDetails}`
   );
 
-  const auditFile = process.env.AUDIT_LOG_FILE;
+  const auditFile = process.env.AUDIT_LOG_FILE?.trim();
   if (auditFile) {
     void import("fs/promises")
-      .then(({ appendFile }) => appendFile(auditFile, `${JSON.stringify(entry)}\n`, "utf8"))
+      .then(async ({ appendFile, mkdir, stat, writeFile }) => {
+        await mkdir(path.dirname(auditFile), { recursive: true });
+        await appendFile(auditFile, `${JSON.stringify(entry)}\n`, "utf8");
+        const st = await stat(auditFile).catch(() => null);
+        if (st && st.size > MAX_AUDIT_FILE_BYTES) {
+          const compacted = [...auditRingBuffer].reverse().map(e => JSON.stringify(e)).join("\n") + "\n";
+          await writeFile(auditFile, compacted, "utf8");
+        }
+      })
       .catch(() => {});
   }
   return entry;
 }
 
 export function getAuditEvents(tenantId?: string, limit: number = 100): AuditEvent[] {
-  const auditFile = process.env.AUDIT_LOG_FILE?.trim();
-  if (auditRingBuffer.length === 0 && auditFile) {
-    try {
-      if (fs.existsSync(auditFile)) {
-        const lines = fs.readFileSync(auditFile, "utf8").split(/\r?\n/).filter(Boolean);
-        const recent = lines.slice(-MAX_AUDIT_EVENTS).reverse();
-        for (const line of recent) {
-          try {
-            const parsed = JSON.parse(line) as AuditEvent;
-            if (parsed?.id && parsed?.action) auditRingBuffer.push(parsed);
-          } catch {
-            // Skip malformed JSONL line
-          }
-        }
-      }
-    } catch {
-      // Ignore unreadable audit file
-    }
-  }
+  ensureAuditHydrated();
   const filtered = tenantId
     ? auditRingBuffer.filter(e => e.tenantId === tenantId)
     : auditRingBuffer;

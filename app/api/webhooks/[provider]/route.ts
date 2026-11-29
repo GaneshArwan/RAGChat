@@ -105,20 +105,20 @@ function extractWebhookDocs(
   }
 
   if (provider === "jira" && payload.issue?.key) {
-    const key = String(payload.issue.key).replace(/[^a-zA-Z0-9._-]/g, "_");
+    const key = sanitizeConnectorSourceName(String(payload.issue.key));
     const summary = payload.issue.fields?.summary || "";
     const description = payload.issue.fields?.description || "";
     docs.push({
-      filename: `webhook-jira-${key}.md`,
+      filename: sanitizeConnectorSourceName(`webhook-jira-${key}.md`),
       content: `# Jira ${key}: ${summary}\n\n${typeof description === "string" ? description : JSON.stringify(description)}`,
       section: "Jira Webhook",
     });
   }
 
   if (provider === "slack" && payload.event?.text) {
-    const channel = String(payload.event.channel || "general").replace(/[^a-zA-Z0-9._-]/g, "_");
+    const channel = sanitizeConnectorSourceName(String(payload.event.channel || "general"));
     docs.push({
-      filename: `webhook-slack-${channel}.md`,
+      filename: sanitizeConnectorSourceName(`webhook-slack-${channel}.md`),
       content: `# Slack Channel ${channel}\n\n${String(payload.event.text)}`,
       section: "Slack Event",
     });

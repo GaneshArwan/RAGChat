@@ -96,13 +96,12 @@ export const ConnectorPayloadSchema = z.object({
 
 export type ConnectorPayload = z.infer<typeof ConnectorPayloadSchema>;
 
-async function assertSafeTargetUrl(targetUrl: string): Promise<void> {
-  if (!validateSafeUrl(targetUrl)) {
-    throw new Error("Blocked unsafe or private network URL");
+export async function assertSafeHostDns(hostname: string): Promise<void> {
+  if (!isSafeHost(hostname)) {
+    throw new Error("Blocked unsafe or private network host");
   }
   if (process.env.NODE_ENV === "production") {
-    const parsed = new URL(targetUrl);
-    const bareHost = parsed.hostname.replace(/^\[|\]$/g, "");
+    const bareHost = hostname.trim().replace(/^\[|\]$/g, "");
     if (net.isIP(bareHost) === 0) {
       let records: Array<{ address: string }>;
       try {
@@ -115,6 +114,14 @@ async function assertSafeTargetUrl(targetUrl: string): Promise<void> {
       }
     }
   }
+}
+
+async function assertSafeTargetUrl(targetUrl: string): Promise<void> {
+  if (!validateSafeUrl(targetUrl)) {
+    throw new Error("Blocked unsafe or private network URL");
+  }
+  const parsed = new URL(targetUrl);
+  await assertSafeHostDns(parsed.hostname);
 }
 
 /**
@@ -143,12 +150,13 @@ export async function safeFetch(url: string, init?: RequestInit, timeoutMs: numb
       const prevOrigin = new URL(currentUrl).origin;
       const nextOrigin = new URL(nextUrl).origin;
       if (prevOrigin !== nextOrigin && currentInit.headers) {
-        const headers = new Headers(currentInit.headers);
-        headers.delete("authorization");
-        headers.delete("cookie");
-        headers.delete("api-key");
-        headers.delete("x-api-key");
-        currentInit = { ...currentInit, headers };
+        const prevHeaders = new Headers(currentInit.headers);
+        const safeHeaders = new Headers();
+        for (const allowed of ["accept", "content-type", "user-agent"]) {
+          const val = prevHeaders.get(allowed);
+          if (val) safeHeaders.set(allowed, val);
+        }
+        currentInit = { ...currentInit, headers: safeHeaders };
       }
       if (res.status === 303) {
         currentInit = { ...currentInit, method: "GET", body: undefined };
@@ -226,7 +234,7 @@ export function sanitizeConnectorSourceName(raw: string): string {
   return (cleaned || "connector-doc").slice(0, 120);
 }
 
-const FORBIDDEN_SQL_WORDS = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|copy|execute|call|do|replace|rename|attach|detach|set|load_file|pg_read_file|pg_ls_dir|pg_stat_file|dblink|lo_import|lo_export|sleep|benchmark|pg_sleep)\b|\binto\s+(?:outfile|dumpfile)\b/i;
+const FORBIDDEN_SQL_WORDS = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|copy|execute|call|do|replace|rename|attach|detach|set|load_file|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|pg_terminate_backend|pg_cancel_backend|query_to_xml|dblink|lo_import|lo_export|sleep|benchmark|pg_sleep)\b|\binto\s+(?:outfile|dumpfile)\b/i;
 
 function hasBalancedParens(sql: string): boolean {
   let depth = 0;
@@ -234,7 +242,16 @@ function hasBalancedParens(sql: string): boolean {
   for (let i = 0; i < sql.length; i++) {
     const ch = sql[i];
     if (quote) {
-      if (ch === quote && sql[i - 1] !== "\\") {
+      if (ch === "\\") {
+        // Skip escaped character so '\\' does not unescape the following quote
+        i++;
+        continue;
+      }
+      if (ch === quote) {
+        if (sql[i + 1] === quote) {
+          i++;
+          continue;
+        }
         quote = null;
       }
       continue;

@@ -1,15 +1,35 @@
 import { z } from "zod";
 
 function extractMappedIpv4(host: string): string | null {
-  const dotted = host.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i);
-  if (dotted) return dotted[1];
-  const hex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
-  if (hex) {
-    const hi = parseInt(hex[1], 16);
-    const lo = parseInt(hex[2], 16);
+  const compressedDotted = host.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i);
+  if (compressedDotted) return compressedDotted[1];
+  const compressedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+  if (compressedHex) {
+    const hi = parseInt(compressedHex[1], 16);
+    const lo = parseInt(compressedHex[2], 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  const expandedDotted = host.match(/^(?:0{1,4}:){5}ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i);
+  if (expandedDotted) return expandedDotted[1];
+  const expandedHex = host.match(/^(?:0{1,4}:){5}ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+  if (expandedHex) {
+    const hi = parseInt(expandedHex[1], 16);
+    const lo = parseInt(expandedHex[2], 16);
     return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
   }
   return null;
+}
+
+export function canUseServerEnvCreds(clientUrl?: string, envUrl?: string): boolean {
+  const trimmedClient = clientUrl?.trim();
+  if (!trimmedClient) return true;
+  const trimmedEnv = envUrl?.trim();
+  if (!trimmedEnv) return false;
+  try {
+    return new URL(trimmedClient).origin.toLowerCase() === new URL(trimmedEnv).origin.toLowerCase();
+  } catch {
+    return false;
+  }
 }
 
 export function isSafeHost(hostname: string): boolean {
@@ -38,9 +58,22 @@ export function isSafeHost(hostname: string): boolean {
   ) {
     return false;
   }
-  if (host.startsWith("::ffff:")) {
+  if (host.startsWith("::ffff:") || /^(?:0{1,4}:){5}ffff:/i.test(host)) {
     const mapped = extractMappedIpv4(host);
     return mapped ? isSafeHost(mapped) : false;
+  }
+  // Reject single-label hostnames (e.g., internal Docker service names "redis", "worker")
+  if (!host.includes(":") && !host.includes(".")) {
+    return false;
+  }
+  // Reject non-canonical numeric/hex/octal/short IPv4 representations
+  if (
+    /^\d+$/.test(host) ||
+    /^0x[0-9a-f]+$/i.test(host) ||
+    /^\d+(?:\.\d+){1,2}$/.test(host) ||
+    (/(?:\d+\.){3}\d+/.test(host) && /(^|\.)0\d/.test(host))
+  ) {
+    return false;
   }
   const privatePatterns = [
     /^10\./,

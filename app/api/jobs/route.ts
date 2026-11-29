@@ -8,7 +8,7 @@ import { ConnectorPayloadSchema } from "@/lib/connectors/types";
 import { runConnector } from "@/lib/connectors/registry";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
-import { normalizeRoles, recordAuditEvent } from "@/lib/security";
+import { clampWriteRoles, getProtectedFilenames, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
 import { checkDeltaAndPrepare, commitContentHash, enqueueIngestJob, getJob, listJobs } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
@@ -71,6 +71,14 @@ export async function POST(req: Request) {
     const { config, allowedRoles, connector, documents } = parsed.data;
     const auth = resolveAuthContext(req, config.tenantId, config.userRoles);
     if (!auth) {
+      recordAuditEvent({
+        action: "auth_denied",
+        tenantId: config.tenantId || "unknown",
+        roles: [],
+        actorIp: ip,
+        details: { endpoint: "/api/jobs", reason: "invalid_jwt" },
+        status: "blocked",
+      });
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
@@ -79,11 +87,12 @@ export async function POST(req: Request) {
     }
 
     const tenantId = auth.tenantId;
-    const roles = allowedRoles ? normalizeRoles(allowedRoles) : auth.roles;
+    const roles = clampWriteRoles(allowedRoles, auth);
     const sourceLabel = connector ? connector.type : "api_batch";
 
     const job = enqueueIngestJob(tenantId, sourceLabel, async () => {
       const adapter = getVectorStoreAdapter({ ...config, tenantId });
+      const protectedFiles = await getProtectedFilenames(adapter, tenantId, auth.roles);
       const allChunks: Document[] = [];
       const indexedFiles: string[] = [];
       const skippedUnchanged: string[] = [];
@@ -91,6 +100,7 @@ export async function POST(req: Request) {
       let totalRedactions = 0;
 
       const processItem = async (filename: string, content: string, meta: Record<string, any>, sourceType: string) => {
+        if (protectedFiles.has(filename)) return;
         const delta = await checkDeltaAndPrepare(tenantId, filename, content, adapter);
         if (!delta.changed) {
           skippedUnchanged.push(filename);
@@ -110,39 +120,54 @@ export async function POST(req: Request) {
         }
       };
 
-      if (connector) {
-        const synced = await runConnector(connector);
-        for (const item of synced) {
-          await processItem(item.sourceName, item.content, item.metadata, connector.type);
+      try {
+        if (connector) {
+          const synced = await runConnector(connector);
+          for (const item of synced) {
+            await processItem(item.sourceName, item.content, item.metadata, connector.type);
+          }
         }
-      }
 
-      if (documents) {
-        for (const d of documents) {
-          if (!isSafeFilename(d.filename)) continue;
-          await processItem(d.filename, d.content, { pageNumber: d.page || 1, section: d.section }, "api");
+        if (documents) {
+          for (const d of documents) {
+            if (!isSafeFilename(d.filename)) continue;
+            await processItem(d.filename, d.content, { pageNumber: d.page || 1, section: d.section }, "api");
+          }
         }
-      }
 
-      if (allChunks.length > 0) {
-        await adapter.indexDocuments(allChunks);
-        indexGraphFromDocs(allChunks, tenantId);
-        pendingHashes.forEach(p => commitContentHash(tenantId, p.filename, p.hash));
-      }
+        if (allChunks.length > 0) {
+          await adapter.indexDocuments(allChunks);
+          indexGraphFromDocs(allChunks, tenantId);
+          pendingHashes.forEach(p => commitContentHash(tenantId, p.filename, p.hash));
+        }
 
-      if (config.enableAuditLog !== false) {
-        recordAuditEvent({
-          action: "ingest",
-          tenantId,
-          roles,
-          actorIp: ip,
-          vectorStore: adapter.provider,
-          details: { source: sourceLabel, asyncJob: true, files: indexedFiles.length, unchanged: skippedUnchanged.length, chunks: allChunks.length },
-          status: "success",
-        });
-      }
+        if (shouldRecordAudit(config.enableAuditLog, auth.authMode)) {
+          recordAuditEvent({
+            action: "ingest",
+            tenantId,
+            roles,
+            actorIp: ip,
+            vectorStore: adapter.provider,
+            details: { source: sourceLabel, asyncJob: true, files: indexedFiles.length, unchanged: skippedUnchanged.length, chunks: allChunks.length },
+            status: "success",
+          });
+        }
 
-      return { indexedFiles, skippedUnchanged, chunkCount: allChunks.length, redactions: totalRedactions };
+        return { indexedFiles, skippedUnchanged, chunkCount: allChunks.length, redactions: totalRedactions };
+      } catch (jobErr: any) {
+        if (shouldRecordAudit(config.enableAuditLog, auth.authMode)) {
+          recordAuditEvent({
+            action: "ingest",
+            tenantId,
+            roles,
+            actorIp: ip,
+            vectorStore: adapter.provider,
+            details: { source: sourceLabel, asyncJob: true, error: sanitizeLog(jobErr?.message || "Job failed") },
+            status: "error",
+          });
+        }
+        throw jobErr;
+      }
     });
 
     return NextResponse.json({ message: "Ingestion job queued", jobId: job.id, job }, { status: 202 });

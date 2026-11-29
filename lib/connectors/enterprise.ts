@@ -1,8 +1,10 @@
+import { canUseServerEnvCreds } from "../config";
 import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, htmlToText, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchSalesforceConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
-  const baseUrl = (input.baseUrl?.trim() || process.env.SALESFORCE_INSTANCE_URL || "").replace(/\/+$/, "");
-  const token = input.apiToken?.trim() || process.env.SALESFORCE_ACCESS_TOKEN || "";
+  const envBase = process.env.SALESFORCE_INSTANCE_URL || "";
+  const baseUrl = (input.baseUrl?.trim() || envBase).replace(/\/+$/, "");
+  const token = input.apiToken?.trim() || (canUseServerEnvCreds(input.baseUrl, envBase) ? process.env.SALESFORCE_ACCESS_TOKEN || "" : "");
   if (!baseUrl || !token) throw new Error("Salesforce Instance URL and Access Token are required");
 
   const soql = assertReadOnlySelect(input.sqlQuery || "", "SELECT Id, Name, Industry, Description FROM Account LIMIT 25");
@@ -29,9 +31,11 @@ export async function fetchSalesforceConnector(input: ConnectorPayload): Promise
 }
 
 export async function fetchZendeskConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
-  const baseUrl = (input.baseUrl?.trim() || process.env.ZENDESK_BASE_URL || "").replace(/\/+$/, "");
-  const email = input.email?.trim() || process.env.ZENDESK_EMAIL || "";
-  const token = input.apiToken?.trim() || process.env.ZENDESK_API_TOKEN || "";
+  const envBase = process.env.ZENDESK_BASE_URL || "";
+  const baseUrl = (input.baseUrl?.trim() || envBase).replace(/\/+$/, "");
+  const allowEnv = canUseServerEnvCreds(input.baseUrl, envBase);
+  const email = input.email?.trim() || (allowEnv ? process.env.ZENDESK_EMAIL || "" : "");
+  const token = input.apiToken?.trim() || (allowEnv ? process.env.ZENDESK_API_TOKEN || "" : "");
   if (!baseUrl || !token) throw new Error("Zendesk Base URL and API Token are required");
 
   const authHeader = email
@@ -99,8 +103,9 @@ export async function fetchHubSpotConnector(input: ConnectorPayload): Promise<Co
 }
 
 export async function fetchSnowflakeConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
-  const baseUrl = (input.baseUrl?.trim() || process.env.SNOWFLAKE_ACCOUNT_URL || "").replace(/\/+$/, "");
-  const token = input.apiToken?.trim() || process.env.SNOWFLAKE_TOKEN || "";
+  const envBase = process.env.SNOWFLAKE_ACCOUNT_URL || "";
+  const baseUrl = (input.baseUrl?.trim() || envBase).replace(/\/+$/, "");
+  const token = input.apiToken?.trim() || (canUseServerEnvCreds(input.baseUrl, envBase) ? process.env.SNOWFLAKE_TOKEN || "" : "");
   if (!baseUrl || !token) throw new Error("Snowflake Account URL and Bearer Token are required");
 
   const sql = assertReadOnlySelect(input.sqlQuery || "", "SELECT CURRENT_VERSION() AS version");
@@ -128,8 +133,9 @@ export async function fetchSnowflakeConnector(input: ConnectorPayload): Promise<
 }
 
 export async function fetchMongoDbConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
-  const endpoint = (input.baseUrl?.trim() || process.env.MONGODB_DATA_API_URL || "").replace(/\/+$/, "");
-  const apiKey = input.apiToken?.trim() || process.env.MONGODB_DATA_API_KEY || "";
+  const envBase = process.env.MONGODB_DATA_API_URL || "";
+  const endpoint = (input.baseUrl?.trim() || envBase).replace(/\/+$/, "");
+  const apiKey = input.apiToken?.trim() || (canUseServerEnvCreds(input.baseUrl, envBase) ? process.env.MONGODB_DATA_API_KEY || "" : "");
   const database = input.projectId?.trim() || "test";
   const collection = input.query?.trim() || "documents";
   if (!endpoint || !apiKey) throw new Error("MongoDB Atlas Data API URL and API Key are required");

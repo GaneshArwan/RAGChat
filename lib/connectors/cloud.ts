@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { canUseServerEnvCreds } from "../config";
 import { ConnectorDocument, ConnectorPayload, parseCsv, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 const TEXT_EXTENSIONS = /\.(txt|md|mdx|csv|json|ts|tsx|js|jsx|py|sql|yml|yaml|xml|log)$/i;
@@ -64,8 +65,9 @@ function buildAwsHeaders(
 export async function fetchS3Connector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const bucket = input.bucket?.trim();
   const region = input.region?.trim() || process.env.AWS_REGION || "us-east-1";
-  const accessKeyId = input.accessKeyId?.trim() || process.env.AWS_ACCESS_KEY_ID || "";
-  const secretAccessKey = input.secretAccessKey?.trim() || process.env.AWS_SECRET_ACCESS_KEY || "";
+  const allowEnvAws = canUseServerEnvCreds(input.endpoint, process.env.S3_ENDPOINT);
+  const accessKeyId = input.accessKeyId?.trim() || (allowEnvAws ? process.env.AWS_ACCESS_KEY_ID || "" : "");
+  const secretAccessKey = input.secretAccessKey?.trim() || (allowEnvAws ? process.env.AWS_SECRET_ACCESS_KEY || "" : "");
   let endpointBase = (input.endpoint?.trim() || `https://${bucket}.s3.${region}.amazonaws.com`).replace(/\/+$/, "");
   if (input.endpoint?.trim() && bucket) {
     const parsedEndpoint = new URL(endpointBase);

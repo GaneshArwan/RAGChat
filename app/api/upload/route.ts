@@ -10,7 +10,7 @@ import { rateLimit } from "@/lib/rate-limit";
 import { sanitizeLog, isSafeFilename, getClientIp } from "@/lib/validation";
 import { parseCsv } from "@/lib/connectors/types";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
-import { normalizeRoles, recordAuditEvent } from "@/lib/security";
+import { clampWriteRoles, getProtectedFilenames, normalizeRoles, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { getModelProvider } from "@/lib/models";
 import { resolveAuthContext } from "@/lib/auth";
 import { checkDeltaAndPrepare, commitContentHash } from "@/lib/jobs";
@@ -80,8 +80,10 @@ export async function POST(req: Request) {
     }
 
     const tenantId = auth.tenantId;
-    const allowedRoles = allowedRolesRaw ? normalizeRoles(allowedRolesRaw) : auth.roles;
+    const requestedRoles = allowedRolesRaw ? normalizeRoles(allowedRolesRaw) : undefined;
+    const allowedRoles = clampWriteRoles(requestedRoles, auth);
     const adapter = getVectorStoreAdapter({ ...config, tenantId });
+    const protectedFiles = await getProtectedFilenames(adapter, tenantId, auth.roles);
 
     const allDocs: Document[] = [];
     const indexedFiles: string[] = [];
@@ -93,6 +95,11 @@ export async function POST(req: Request) {
     for (const file of files) {
       if (!isSafeFilename(file.name)) {
         console.warn(`[Upload] Unsafe filename format: ${sanitizeLog(file.name)}. Skipping.`);
+        skippedFiles.push(file.name);
+        continue;
+      }
+      if (protectedFiles.has(file.name)) {
+        console.warn(`[Upload] RBAC blocked overwrite of protected document: ${sanitizeLog(file.name)}`);
         skippedFiles.push(file.name);
         continue;
       }
@@ -189,7 +196,7 @@ export async function POST(req: Request) {
       pendingHashes.forEach(p => commitContentHash(tenantId, p.filename, p.hash));
     }
 
-    if (config.enableAuditLog !== false) {
+    if (shouldRecordAudit(config.enableAuditLog, auth.authMode)) {
       recordAuditEvent({
         action: "ingest",
         tenantId,

@@ -63,7 +63,8 @@ export async function fetchMetaGraphConnector(input: ConnectorPayload): Promise<
   if (!token) throw new Error("Meta Graph Access Token is required");
 
   const res = await safeFetch(
-    `https://graph.facebook.com/v21.0/${encodeURIComponent(nodeId)}/posts?fields=id,message,created_time,permalink_url&limit=25&access_token=${encodeURIComponent(token)}`
+    `https://graph.facebook.com/v21.0/${encodeURIComponent(nodeId)}/posts?fields=id,message,created_time,permalink_url&limit=25`,
+    { headers: { Authorization: `Bearer ${token}` } }
   );
   if (!res.ok) throw new Error(`Meta Graph API failed (${res.status})`);
   const data = await res.json();

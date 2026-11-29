@@ -1,6 +1,6 @@
 import mysql from "mysql2/promise";
-import { isSafeHost } from "../config";
-import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { canUseServerEnvCreds, isSafeHost } from "../config";
+import { assertReadOnlySelect, assertSafeHostDns, ConnectorDocument, ConnectorPayload, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchMysqlConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const connStr = input.connectionString?.trim() || process.env.MYSQL_URL || "";
@@ -10,8 +10,11 @@ export async function fetchMysqlConnector(input: ConnectorPayload): Promise<Conn
   if (!["mysql:", "mysql2:"].includes(parsed.protocol)) {
     throw new Error("Invalid MySQL URL protocol");
   }
-  if (input.connectionString?.trim() && !isSafeHost(parsed.hostname)) {
-    throw new Error("MySQL host is blocked by network safety policy");
+  if (input.connectionString?.trim()) {
+    if (!isSafeHost(parsed.hostname)) {
+      throw new Error("MySQL host is blocked by network safety policy");
+    }
+    await assertSafeHostDns(parsed.hostname);
   }
 
   const maxRows = Math.min(500, input.maxRows || 100);
@@ -72,9 +75,11 @@ export async function fetchMysqlConnector(input: ConnectorPayload): Promise<Conn
 }
 
 export async function fetchClickHouseConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
-  const baseUrl = (input.baseUrl?.trim() || process.env.CLICKHOUSE_URL || "").replace(/\/+$/, "");
-  const token = input.apiToken?.trim() || process.env.CLICKHOUSE_PASSWORD || "";
-  const user = input.email?.trim() || process.env.CLICKHOUSE_USER || "default";
+  const envBase = process.env.CLICKHOUSE_URL || "";
+  const baseUrl = (input.baseUrl?.trim() || envBase).replace(/\/+$/, "");
+  const allowEnv = canUseServerEnvCreds(input.baseUrl, envBase);
+  const token = input.apiToken?.trim() || (allowEnv ? process.env.CLICKHOUSE_PASSWORD || "" : "");
+  const user = input.email?.trim() || (allowEnv ? process.env.CLICKHOUSE_USER || "default" : "default");
   if (!baseUrl) throw new Error("ClickHouse HTTP URL is required");
 
   const sql = assertReadOnlySelect(input.sqlQuery || "", "SELECT name, engine FROM system.tables LIMIT 25");
@@ -98,8 +103,9 @@ export async function fetchClickHouseConnector(input: ConnectorPayload): Promise
 }
 
 export async function fetchDatabricksConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
-  const baseUrl = (input.baseUrl?.trim() || process.env.DATABRICKS_HOST || "").replace(/\/+$/, "");
-  const token = input.apiToken?.trim() || process.env.DATABRICKS_TOKEN || "";
+  const envBase = process.env.DATABRICKS_HOST || "";
+  const baseUrl = (input.baseUrl?.trim() || envBase).replace(/\/+$/, "");
+  const token = input.apiToken?.trim() || (canUseServerEnvCreds(input.baseUrl, envBase) ? process.env.DATABRICKS_TOKEN || "" : "");
   const warehouseId = input.warehouseId?.trim() || process.env.DATABRICKS_WAREHOUSE_ID || "";
   if (!baseUrl || !token || !warehouseId) {
     throw new Error("Databricks Workspace URL, Token, and SQL Warehouse ID are required");
@@ -139,8 +145,10 @@ export async function fetchDatabricksConnector(input: ConnectorPayload): Promise
 }
 
 export async function fetchTursoConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
-  const rawUrl = (input.baseUrl?.trim() || process.env.TURSO_DATABASE_URL || "").replace(/^libsql:\/\//i, "https://").replace(/\/+$/, "");
-  const token = input.apiToken?.trim() || process.env.TURSO_AUTH_TOKEN || "";
+  const envBase = (process.env.TURSO_DATABASE_URL || "").replace(/^libsql:\/\//i, "https://");
+  const clientBase = input.baseUrl?.trim()?.replace(/^libsql:\/\//i, "https://");
+  const rawUrl = (clientBase || envBase).replace(/\/+$/, "");
+  const token = input.apiToken?.trim() || (canUseServerEnvCreds(clientBase, envBase) ? process.env.TURSO_AUTH_TOKEN || "" : "");
   if (!rawUrl || !token) throw new Error("Turso Database URL and Auth Token are required");
 
   const sql = assertReadOnlySelect(input.sqlQuery || "", "SELECT name, type FROM sqlite_master WHERE type='table' LIMIT 25");

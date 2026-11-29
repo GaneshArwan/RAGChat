@@ -3,7 +3,7 @@ import { Document } from "@langchain/core/documents";
 import { Chroma } from "@langchain/community/vectorstores/chroma";
 import { ChromaClient } from "chromadb";
 import { Embeddings } from "@langchain/core/embeddings";
-import { AppConfig, validateSafeUrl } from "./config";
+import { AppConfig, canUseServerEnvCreds, validateSafeUrl } from "./config";
 import { getEmbeddings, getChromaClient, getChromaUrl } from "./embeddings";
 import { hasDocumentAccess } from "./security";
 import { sanitizeLog } from "./validation";
@@ -101,8 +101,12 @@ class ChromaAdapter implements IVectorStoreAdapter {
     } catch {
       return [];
     }
+    const whereFilter: any =
+      tenantId !== "default"
+        ? { $and: [{ filename: { $in: filenames } }, { tenantId: { $eq: tenantId } }] }
+        : { filename: { $in: filenames } };
     const response = await collection.get({
-      where: { filename: { $in: filenames } },
+      where: whereFilter,
       limit,
     });
     const docs: Document[] = (response.ids || []).map((_id: string, i: number) => ({
@@ -207,7 +211,9 @@ export class QdrantAdapter implements IVectorStoreAdapter {
       throw new Error("Valid Qdrant URL is required");
     }
     this.url = rawUrl.replace(/\/+$/, "");
-    this.apiKey = config?.vectorStoreApiKey || process.env.QDRANT_API_KEY;
+    this.apiKey =
+      config?.vectorStoreApiKey ||
+      (canUseServerEnvCreds(clientUrl, envUrl) ? process.env.QDRANT_API_KEY : undefined);
     this.collection = config?.vectorStoreIndex || "rag-chat";
   }
 
@@ -439,8 +445,11 @@ export class PineconeAdapter implements IVectorStoreAdapter {
   constructor(config?: AppConfig) {
     this.config = config;
     const clientUrl = config?.vectorStoreUrl?.trim();
-    const rawHost = clientUrl || process.env.PINECONE_HOST || process.env.PINECONE_INDEX_HOST || "";
-    const apiKey = config?.vectorStoreApiKey || process.env.PINECONE_API_KEY || "";
+    const envHost = process.env.PINECONE_HOST || process.env.PINECONE_INDEX_HOST || "";
+    const rawHost = clientUrl || envHost;
+    const apiKey =
+      config?.vectorStoreApiKey ||
+      (canUseServerEnvCreds(clientUrl, envHost) ? process.env.PINECONE_API_KEY || "" : "");
     if (!rawHost || (clientUrl && !validateSafeUrl(rawHost)) || !apiKey) {
       throw new Error("Valid Pinecone index host URL and API key are required");
     }

@@ -6,7 +6,7 @@ import { getClientIp, isSafeFilename, sanitizeLog } from "@/lib/validation";
 import { resolveAuthContext } from "@/lib/auth";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { evaluateRagCases } from "@/lib/eval";
-import { recordAuditEvent } from "@/lib/security";
+import { recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 
 const EvalRequestSchema = z.object({
   config: ConfigSchema,
@@ -62,7 +62,7 @@ export async function POST(req: Request) {
       userRoles: auth.roles,
     });
 
-    if (config.enableAuditLog !== false) {
+    if (shouldRecordAudit(config.enableAuditLog, auth.authMode)) {
       recordAuditEvent({
         action: "query",
         tenantId: auth.tenantId,

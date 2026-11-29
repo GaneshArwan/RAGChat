@@ -1,3 +1,4 @@
+import { canUseServerEnvCreds } from "../config";
 import { ConnectorDocument, ConnectorPayload, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 function extractAdfText(node: any): string {
@@ -11,9 +12,11 @@ function extractAdfText(node: any): string {
 }
 
 export async function fetchJiraConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
-  const baseUrl = (input.baseUrl?.trim() || process.env.JIRA_BASE_URL || "").replace(/\/+$/, "");
-  const email = input.email?.trim() || process.env.JIRA_EMAIL || "";
-  const token = input.apiToken?.trim() || process.env.JIRA_API_TOKEN || "";
+  const envBase = process.env.JIRA_BASE_URL || "";
+  const baseUrl = (input.baseUrl?.trim() || envBase).replace(/\/+$/, "");
+  const allowEnv = canUseServerEnvCreds(input.baseUrl, envBase);
+  const email = input.email?.trim() || (allowEnv ? process.env.JIRA_EMAIL || "" : "");
+  const token = input.apiToken?.trim() || (allowEnv ? process.env.JIRA_API_TOKEN || "" : "");
 
   if (!baseUrl || !token) {
     throw new Error("Jira Base URL and API Token are required");

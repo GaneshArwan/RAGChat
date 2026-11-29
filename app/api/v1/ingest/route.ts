@@ -8,7 +8,7 @@ import { ConnectorPayloadSchema } from "@/lib/connectors/types";
 import { runConnector } from "@/lib/connectors/registry";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
-import { checkBearerAuth, normalizeRoles, recordAuditEvent } from "@/lib/security";
+import { checkBearerAuth, clampWriteRoles, getProtectedFilenames, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
 import { checkDeltaAndPrepare, commitContentHash } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
@@ -65,8 +65,9 @@ export async function POST(req: Request) {
     }
 
     const tenantId = auth.tenantId;
-    const roles = allowedRoles ? normalizeRoles(allowedRoles) : auth.roles;
+    const roles = clampWriteRoles(allowedRoles, auth);
     const adapter = getVectorStoreAdapter({ ...config, tenantId });
+    const protectedFiles = await getProtectedFilenames(adapter, tenantId, auth.roles);
     const allChunks: Document[] = [];
     const indexedFiles: string[] = [];
     const unchangedFiles: string[] = [];
@@ -76,6 +77,7 @@ export async function POST(req: Request) {
     if (connector) {
       const synced = await runConnector(connector);
       for (const item of synced) {
+        if (protectedFiles.has(item.sourceName)) continue;
         const delta = await checkDeltaAndPrepare(tenantId, item.sourceName, item.content, adapter);
         if (!delta.changed) {
           unchangedFiles.push(item.sourceName);
@@ -99,6 +101,7 @@ export async function POST(req: Request) {
     if (documents) {
       for (const d of documents) {
         if (!isSafeFilename(d.filename)) continue;
+        if (protectedFiles.has(d.filename)) continue;
         const delta = await checkDeltaAndPrepare(tenantId, d.filename, d.content, adapter);
         if (!delta.changed) {
           unchangedFiles.push(d.filename);
@@ -129,7 +132,7 @@ export async function POST(req: Request) {
       pendingHashes.forEach(p => commitContentHash(tenantId, p.filename, p.hash));
     }
 
-    if (config.enableAuditLog !== false) {
+    if (shouldRecordAudit(config.enableAuditLog, auth.authMode, true)) {
       recordAuditEvent({
         action: "ingest",
         tenantId,

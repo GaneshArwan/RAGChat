@@ -1,6 +1,7 @@
 import { Redis as UpstashRedis } from "@upstash/redis";
 import Redis, { RedisOptions } from "ioredis";
-import { AppConfig, validateSafeUrl, isSafeHost } from "./config";
+import { AppConfig, canUseServerEnvCreds, validateSafeUrl, isSafeHost } from "./config";
+import { assertSafeHostDns } from "./connectors/types";
 import { sanitizeLog } from "./validation";
 
 /**
@@ -53,7 +54,7 @@ class StandardDriver implements IRedisClient {
   close() { this.client.disconnect(); }
 }
 
-function getRedisClient(config?: AppConfig): IRedisClient | null {
+async function getRedisClient(config?: AppConfig): Promise<IRedisClient | null> {
   if (!config || config.useRedis === false) {
     const envRedisUrl = process.env.REDIS_URL?.trim();
     if (envRedisUrl) {
@@ -75,12 +76,23 @@ function getRedisClient(config?: AppConfig): IRedisClient | null {
 
   // 1. Upstash (REST)
   if (provider === "upstash") {
-    const finalUrl = url || process.env.UPSTASH_REDIS_REST_URL;
-    const finalToken = token || process.env.UPSTASH_REDIS_REST_TOKEN;
+    const envUpstashUrl = process.env.UPSTASH_REDIS_REST_URL;
+    const finalUrl = url || envUpstashUrl;
+    const finalToken =
+      token ||
+      (canUseServerEnvCreds(url, envUpstashUrl) ? process.env.UPSTASH_REDIS_REST_TOKEN : undefined);
     if (finalUrl && finalToken) {
       if (!validateSafeUrl(finalUrl)) {
         console.error("[RateLimit] Invalid or unsafe Upstash URL:", sanitizeLog(finalUrl));
         return null;
+      }
+      if (url) {
+        try {
+          await assertSafeHostDns(new URL(finalUrl).hostname);
+        } catch {
+          console.error("[RateLimit] Blocked Upstash DNS target:", sanitizeLog(finalUrl));
+          return null;
+        }
       }
       return new UpstashDriver(finalUrl, finalToken);
     }
@@ -94,6 +106,12 @@ function getRedisClient(config?: AppConfig): IRedisClient | null {
         console.error("[RateLimit] Invalid or unsafe Redis connection URL:", sanitizeLog(url));
         return null;
       }
+      try {
+        await assertSafeHostDns(new URL(url).hostname);
+      } catch {
+        console.error("[RateLimit] Blocked Redis DNS target:", sanitizeLog(url));
+        return null;
+      }
       return new StandardDriver(url);
     }
 
@@ -101,6 +119,12 @@ function getRedisClient(config?: AppConfig): IRedisClient | null {
     if (config.redisHost) {
       if (!isSafeHost(config.redisHost)) {
         console.error("[RateLimit] Unsafe Redis host:", sanitizeLog(config.redisHost));
+        return null;
+      }
+      try {
+        await assertSafeHostDns(config.redisHost);
+      } catch {
+        console.error("[RateLimit] Blocked Redis host DNS:", sanitizeLog(config.redisHost));
         return null;
       }
       const options: RedisOptions = {
@@ -128,7 +152,7 @@ export async function rateLimit(
   windowMs: number = 60000,
   bucket: string = "global"
 ) {
-  const redis = getRedisClient(config);
+  const redis = await getRedisClient(config);
   const effectiveTtlMs = config?.redisRateLimitTtl ? config.redisRateLimitTtl * 1000 : windowMs;
   const scopedKey = `${bucket}:${ip}`;
 

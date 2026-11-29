@@ -7,8 +7,8 @@ import { ConfigSchema, isSafeHost } from "@/lib/config";
 import { getModelProvider } from "@/lib/models";
 import { rateLimit } from "@/lib/rate-limit";
 import { getClientIp, sanitizeLog } from "@/lib/validation";
-import { assertReadOnlySelect } from "@/lib/connectors/types";
-import { checkBearerAuth, recordAuditEvent, redactObjectPii } from "@/lib/security";
+import { assertReadOnlySelect, assertSafeHostDns } from "@/lib/connectors/types";
+import { checkBearerAuth, recordAuditEvent, redactObjectPii, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
 
 const SqlQuerySchema = z.object({
@@ -199,8 +199,11 @@ export async function POST(req: Request) {
     if (!validProto) {
       return NextResponse.json({ error: `Invalid ${dbType} URL protocol` }, { status: 400 });
     }
-    if (connectionString?.trim() && !isSafeHost(parsedUrl.hostname)) {
-      return NextResponse.json({ error: "Database host blocked by network safety policy" }, { status: 403 });
+    if (connectionString?.trim()) {
+      if (!isSafeHost(parsedUrl.hostname)) {
+        return NextResponse.json({ error: "Database host blocked by network safety policy" }, { status: 403 });
+      }
+      await assertSafeHostDns(parsedUrl.hostname);
     }
 
     const model = getModelProvider(config);
@@ -247,7 +250,7 @@ export async function POST(req: Request) {
       prompt: `Question: ${question}\nExecuted SQL: ${result.sql}\nRows (${result.rows.length}):\n${safeRowsText.slice(0, 12000)}`,
     });
 
-    if (config.enableAuditLog !== false) {
+    if (shouldRecordAudit(config.enableAuditLog, auth.authMode, true)) {
       recordAuditEvent({
         action: "query",
         tenantId: auth.tenantId,

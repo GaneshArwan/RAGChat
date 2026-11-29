@@ -8,7 +8,7 @@ import { ConnectorPayloadSchema } from "@/lib/connectors/types";
 import { getConnectorCatalog, runConnector } from "@/lib/connectors/registry";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
-import { normalizeRoles, recordAuditEvent } from "@/lib/security";
+import { clampWriteRoles, getProtectedFilenames, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
 import { checkDeltaAndPrepare, commitContentHash } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
@@ -54,8 +54,9 @@ export async function POST(req: Request) {
 
     const rawDocs = await runConnector(connector);
     const tenantId = auth.tenantId;
-    const roles = allowedRoles ? normalizeRoles(allowedRoles) : auth.roles;
+    const roles = clampWriteRoles(allowedRoles, auth);
     const adapter = getVectorStoreAdapter({ ...config, tenantId });
+    const protectedFiles = await getProtectedFilenames(adapter, tenantId, auth.roles);
 
     const allChunks: Document[] = [];
     const indexedFiles: string[] = [];
@@ -64,6 +65,7 @@ export async function POST(req: Request) {
     let totalRedactions = 0;
 
     for (const item of rawDocs) {
+      if (protectedFiles.has(item.sourceName)) continue;
       const delta = await checkDeltaAndPrepare(tenantId, item.sourceName, item.content, adapter);
       if (!delta.changed) {
         unchangedFiles.push(item.sourceName);
@@ -99,7 +101,7 @@ export async function POST(req: Request) {
       pendingHashes.forEach(p => commitContentHash(tenantId, p.filename, p.hash));
     }
 
-    if (config.enableAuditLog !== false) {
+    if (shouldRecordAudit(config.enableAuditLog, auth.authMode)) {
       recordAuditEvent({
         action: "connector_sync",
         tenantId,
