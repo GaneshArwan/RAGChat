@@ -21,6 +21,7 @@ const connectorRegistry = require("../.tmp-test/lib/connectors/registry.js");
 const workerClient = require("../.tmp-test/lib/worker-client.js");
 const vectorStore = require("../.tmp-test/lib/vector-store.js");
 const embeddings = require("../.tmp-test/lib/embeddings.js");
+const cache = require("../.tmp-test/lib/cache.js");
 
 test("validation: filename safety and secret/password redaction", () => {
   assert.equal(validation.isSafeFilename("Quarterly Report (2026).pdf"), true);
@@ -281,4 +282,21 @@ test("dual-auth: RAGCHAT_API_KEY and RAGCHAT_JWT_SECRET work together without he
     if (prevJwt === undefined) delete process.env.RAGCHAT_JWT_SECRET;
     else process.env.RAGCHAT_JWT_SECRET = prevJwt;
   }
+});
+
+test("cache: AI SDK v6 Anthropic system providerOptions caching", async () => {
+  const res = await cache.wrapWithProviderCache(
+    [{ role: "user", content: "hi" }],
+    "CONTEXT BLOCK",
+    {
+      provider: "anthropic",
+      apiKey: "test-key",
+      modelId: "claude-sonnet-4-5",
+      useRedis: false,
+    }
+  );
+  assert.equal(typeof res.system, "object");
+  assert.equal(res.system.role, "system");
+  assert.equal(res.system.providerOptions.anthropic.cacheControl.type, "ephemeral");
+  assert.equal(res.messages[0].experimental_providerMetadata, undefined);
 });

@@ -40,7 +40,7 @@ export async function POST(req: Request) {
 
     const parsed = EnterpriseQuerySchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: "Invalid request format", details: parsed.error.format() }, { status: 400 });
+      return NextResponse.json({ error: "Invalid request format", details: z.treeifyError(parsed.error) }, { status: 400 });
     }
 
     const { query: rawQuery, config, activeFilenames } = parsed.data;

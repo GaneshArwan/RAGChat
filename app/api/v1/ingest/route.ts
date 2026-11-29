@@ -51,7 +51,7 @@ export async function POST(req: Request) {
 
     const parsed = EnterpriseIngestSchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: "Invalid ingest payload", details: parsed.error.format() }, { status: 400 });
+      return NextResponse.json({ error: "Invalid ingest payload", details: z.treeifyError(parsed.error) }, { status: 400 });
     }
 
     const { config, allowedRoles, connector, documents } = parsed.data;

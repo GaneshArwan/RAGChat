@@ -30,7 +30,7 @@ export async function POST(req: Request) {
 
     const parsed = EvalRequestSchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: "Invalid evaluation payload", details: parsed.error.format() }, { status: 400 });
+      return NextResponse.json({ error: "Invalid evaluation payload", details: z.treeifyError(parsed.error) }, { status: 400 });
     }
 
     const { config, activeFilenames, cases } = parsed.data;

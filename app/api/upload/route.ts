@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { generateText } from "ai";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { PDFLoader } from "@langchain/community/document_loaders/fs/pdf";
@@ -53,8 +54,9 @@ export async function POST(req: Request) {
 
     const configResult = ConfigSchema.safeParse(configJson);
     if (!configResult.success) {
-      console.error("[Upload] Config validation failed:", configResult.error.format());
-      return NextResponse.json({ error: "Invalid configuration", details: configResult.error.format() }, { status: 400 });
+      const tree = z.treeifyError(configResult.error);
+      console.error("[Upload] Config validation failed:", tree);
+      return NextResponse.json({ error: "Invalid configuration", details: tree }, { status: 400 });
     }
 
     const config = configResult.data;

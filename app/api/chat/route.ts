@@ -16,12 +16,12 @@ import {
   executeRetrievalPipeline,
 } from "@/lib/rag-pipeline";
 
-const MessagePartSchema = z.object({
+const MessagePartSchema = z.looseObject({
   type: z.string(),
   text: z.string().optional(),
   data: z.any().optional(),
   reasoning: z.string().optional(),
-}).passthrough();
+});
 
 const MessageSchema = z.object({
   role: z.enum(["user", "assistant", "system"]),
@@ -58,7 +58,7 @@ export async function POST(req: Request) {
     }
     const validationResult = ChatSchema.safeParse(body);
     if (!validationResult.success) {
-      console.error("[Chat] Validation Error:", validationResult.error.format());
+      console.error("[Chat] Validation Error:", z.treeifyError(validationResult.error));
       return new Response(JSON.stringify({ error: "Invalid request format" }), { status: 400 });
     }
     
@@ -167,7 +167,8 @@ export async function POST(req: Request) {
               `3. If the answer cannot be verified from the Context, state explicitly: "I cannot find that information in the selected documents."\n\n` +
               `CONTEXT:\n${ctx}`;
 
-            let systemPrompt = groundingPrompt("");
+            let systemPrompt: string | { role: "system"; content: string; providerOptions?: any } = groundingPrompt("");
+            let providerOptions: Record<string, any> | undefined;
 
             if (config.useCag) {
               console.log(`[Chat] Using CAG mode with deterministic retrieval...`);
@@ -175,12 +176,13 @@ export async function POST(req: Request) {
               contextDocs = sortDocsDeterministically(dedupeDocs(contextDocs));
 
               const contextText = formatNumberedContext(contextDocs, config.contextFormat || "toon");
-              systemPrompt = groundingPrompt(contextText);
+              const rawSystem = groundingPrompt(contextText);
 
-              // Unified Caching Logic (Returns updated system instructions and messages)
-              const cacheResult = await wrapWithProviderCache(messages, systemPrompt, config);
-              systemPrompt = cacheResult.systemPrompt;
+              // Unified Caching Logic (AI SDK v6 providerOptions)
+              const cacheResult = await wrapWithProviderCache(messages, rawSystem, config);
+              systemPrompt = cacheResult.system;
               messages = cacheResult.messages;
+              providerOptions = cacheResult.providerOptions;
 
               pipelineTelemetry = {
                 mode: "CAG",
@@ -255,6 +257,7 @@ export async function POST(req: Request) {
               model,
               system: systemPrompt,
               messages,
+              ...(providerOptions ? { providerOptions } : {}),
               onFinish: ({ text }) => {
                 const groundedness = computeGroundedness(text, fullSources);
                 writer.write({ type: 'data-custom', data: { type: 'groundedness', groundedness } });

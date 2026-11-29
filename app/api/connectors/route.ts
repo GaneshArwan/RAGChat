@@ -39,7 +39,7 @@ export async function POST(req: Request) {
 
     const parsed = ConnectorSyncSchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: "Invalid connector request", details: parsed.error.format() }, { status: 400 });
+      return NextResponse.json({ error: "Invalid connector request", details: z.treeifyError(parsed.error) }, { status: 400 });
     }
 
     const { connector, config, allowedRoles } = parsed.data;

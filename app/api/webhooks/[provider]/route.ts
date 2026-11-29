@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import crypto from "node:crypto";
+import { z } from "zod";
 import { Document } from "@langchain/core/documents";
 import { ConfigSchema } from "@/lib/config";
 import { rateLimit } from "@/lib/rate-limit";
@@ -191,7 +192,7 @@ export async function POST(
   });
 
   if (!parsedConfig.success) {
-    return NextResponse.json({ error: "Invalid webhook RAG config", details: parsedConfig.error.format() }, { status: 400 });
+    return NextResponse.json({ error: "Invalid webhook RAG config", details: z.treeifyError(parsedConfig.error) }, { status: 400 });
   }
 
   const docsToSync = extractWebhookDocs(provider, payload);

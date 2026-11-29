@@ -37,7 +37,7 @@ export async function validateApiKey(config: AppConfig): Promise<boolean> {
       case "gemini": {
         if (!config.apiKey) return false;
         const genAI = new GoogleGenerativeAI(config.apiKey);
-        const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+        const model = genAI.getGenerativeModel({ model: config.modelId || "gemini-2.5-flash" });
         await model.generateContent({ contents: [{ role: "user", parts: [{ text: "hi" }] }] });
         return true;
       }
@@ -51,7 +51,7 @@ export async function validateApiKey(config: AppConfig): Promise<boolean> {
         if (!config.apiKey) return false;
         const anthropic = new Anthropic({ apiKey: config.apiKey });
         await anthropic.messages.create({
-          model: "claude-3-5-sonnet-latest",
+          model: config.modelId || "claude-sonnet-4-5",
           max_tokens: 1,
           messages: [{ role: "user", content: "hi" }],
         });

@@ -173,23 +173,37 @@ export async function wrapWithProviderCache(
   messages: any[],
   systemPrompt: string,
   config: AppConfig
-): Promise<{ systemPrompt: string, messages: any[] }> {
+): Promise<{
+  system: string | { role: "system"; content: string; providerOptions: Record<string, any> };
+  messages: any[];
+  providerOptions?: Record<string, any>;
+}> {
   switch (config.provider) {
     case "anthropic":
-      return { systemPrompt, messages };
-    case "gemini":
+      return {
+        system: {
+          role: "system",
+          content: systemPrompt,
+          providerOptions: {
+            anthropic: { cacheControl: { type: "ephemeral" } },
+          },
+        },
+        messages,
+      };
+    case "gemini": {
       const resourceName = await getOrCreateGeminiCache(systemPrompt, config);
       if (resourceName) {
         return {
-          systemPrompt,
-          messages: messages.map((m, i) => i === 0 ? {
-            ...m,
-            experimental_providerMetadata: { google: { cachedContent: resourceName } }
-          } : m)
+          system: systemPrompt,
+          messages,
+          providerOptions: {
+            google: { cachedContent: resourceName },
+          },
         };
       }
-      return { systemPrompt, messages };
+      return { system: systemPrompt, messages };
+    }
     default:
-      return { systemPrompt, messages };
+      return { system: systemPrompt, messages };
   }
 }

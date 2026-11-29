@@ -152,7 +152,7 @@ export async function POST(req: Request) {
 
     const parsed = SqlQuerySchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: "Invalid SQL query request", details: parsed.error.format() }, { status: 400 });
+      return NextResponse.json({ error: "Invalid SQL query request", details: z.treeifyError(parsed.error) }, { status: 400 });
     }
 
     const { question, dbType, connectionString, maxRows, config } = parsed.data;

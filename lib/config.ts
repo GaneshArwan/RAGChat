@@ -119,15 +119,15 @@ export type AppConfig = z.infer<typeof ConfigSchema>;
 
 export const DEFAULT_CONFIGS: Record<string, Partial<AppConfig>> = {
   gemini: {
-    modelId: "gemini-3-flash-preview",
-    embeddingModelId: "gemini-embedding-2",
+    modelId: "gemini-2.5-flash",
+    embeddingModelId: "text-embedding-004",
   },
   openai: {
     modelId: "gpt-4o-mini",
     embeddingModelId: "text-embedding-3-small",
   },
   anthropic: {
-    modelId: "claude-3-5-sonnet-latest",
+    modelId: "claude-sonnet-4-5",
     embeddingModelId: "text-embedding-004",
   },
   custom: {
