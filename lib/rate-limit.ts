@@ -145,6 +145,14 @@ export async function rateLimit(
         localRateLimitMap.delete(k);
       }
     }
+    if (localRateLimitMap.size >= 1500) {
+      for (const [k, entry] of localRateLimitMap.entries()) {
+        if (entry.count <= 1) {
+          localRateLimitMap.delete(k);
+          if (localRateLimitMap.size < 1500) break;
+        }
+      }
+    }
     while (localRateLimitMap.size >= 1500) {
       const oldest = localRateLimitMap.keys().next().value;
       if (!oldest) break;
@@ -157,6 +165,8 @@ export async function rateLimit(
     userData.lastReset = now;
   }
   userData.count++;
+  // Refresh insertion order so hot rate-limited buckets aren't evicted before idle ones
+  localRateLimitMap.delete(scopedKey);
   localRateLimitMap.set(scopedKey, userData);
   return userData.count <= limit;
 }

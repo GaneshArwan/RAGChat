@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { ConfigSchema } from "@/lib/config";
 import { rateLimit } from "@/lib/rate-limit";
-import { sanitizeLog, isSafeFilename, getClientIp } from "@/lib/validation";
+import { sanitizeLog, isSafeFilename, getClientIp, readRequestJsonBounded, PayloadTooLargeError } from "@/lib/validation";
 import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
 import { recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
@@ -68,14 +68,22 @@ export async function GET(req: Request) {
 
 export async function DELETE(req: Request) {
   try {
-    let body;
+    const ip = getClientIp(req);
+    if (!await rateLimit(ip, undefined, 10, 60000, "documents:delete")) {
+      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
+    }
+
+    let body: any;
     try {
-      body = await req.json();
-    } catch {
+      body = await readRequestJsonBounded(req, 1_048_576);
+    } catch (err: any) {
+      if (err instanceof PayloadTooLargeError) {
+        return NextResponse.json({ error: "Request payload exceeds maximum size limit" }, { status: 413 });
+      }
       return NextResponse.json({ error: "Invalid request JSON" }, { status: 400 });
     }
 
-    const { filename, config } = body;
+    const { filename, config } = body || {};
 
     if (!filename) {
       return NextResponse.json({ error: "Filename is required" }, { status: 400 });
@@ -87,11 +95,6 @@ export async function DELETE(req: Request) {
 
     const parsedConfig = config && config.provider ? ConfigSchema.safeParse(config) : null;
     const validConfig = parsedConfig?.success ? parsedConfig.data : undefined;
-
-    const ip = getClientIp(req);
-    if (!await rateLimit(ip, validConfig, 10, 60000, "documents:delete")) {
-      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
-    }
 
     const auth = resolveAuthContext(
       req,

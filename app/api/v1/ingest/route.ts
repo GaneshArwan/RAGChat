@@ -3,25 +3,27 @@ import { z } from "zod";
 import { Document } from "@langchain/core/documents";
 import { ConfigSchema } from "@/lib/config";
 import { rateLimit } from "@/lib/rate-limit";
-import { getClientIp, isSafeFilename, sanitizeLog } from "@/lib/validation";
+import { getClientIp, isSafeFilename, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
 import { ConnectorPayloadSchema } from "@/lib/connectors/types";
 import { runConnector } from "@/lib/connectors/registry";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { checkBearerAuth, clampWriteRoles, getProtectedFilenames, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
-import { checkDeltaAndPrepare, commitContentHash } from "@/lib/jobs";
+import { checkDeltaAndPrepare, commitContentHashes } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
+
+const MAX_CHUNKS_PER_BATCH = 2000;
 
 const EnterpriseIngestSchema = z.object({
   config: ConfigSchema,
-  allowedRoles: z.array(z.string().max(64)).optional(),
+  allowedRoles: z.array(z.string().max(64)).max(20).optional(),
   connector: ConnectorPayloadSchema.optional(),
   documents: z.array(z.object({
     filename: z.string().min(1).max(255),
     content: z.string().min(1).max(500_000),
     page: z.number().int().min(1).optional(),
-    section: z.string().optional(),
+    section: z.string().max(255).optional(),
   })).max(50).optional(),
 }).refine(d => Boolean(d.connector || (d.documents && d.documents.length > 0)), {
   message: "Either connector or documents array is required",
@@ -43,10 +45,17 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: authCheck.error }, { status: authCheck.status });
     }
 
+    if (!await rateLimit(ip, undefined, 15, 60000, "v1:ingest")) {
+      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
+    }
+
     let body;
     try {
-      body = await req.json();
-    } catch {
+      body = await readRequestJsonBounded(req, 28 * 1024 * 1024);
+    } catch (err: any) {
+      if (err instanceof PayloadTooLargeError) {
+        return NextResponse.json({ error: "Ingest payload exceeds maximum size limit" }, { status: 413 });
+      }
       return NextResponse.json({ error: "Invalid request JSON" }, { status: 400 });
     }
 
@@ -60,9 +69,6 @@ export async function POST(req: Request) {
     if (!auth) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-    if (!await rateLimit(ip, config, 15, 60000, "v1:ingest")) {
-      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
-    }
 
     const tenantId = auth.tenantId;
     const roles = clampWriteRoles(allowedRoles, auth);
@@ -71,14 +77,18 @@ export async function POST(req: Request) {
     const allChunks: Document[] = [];
     const indexedFiles: string[] = [];
     const unchangedFiles: string[] = [];
-    const pendingHashes: Array<{ filename: string; hash: string }> = [];
+    const pendingHashes: Array<{ filename: string; hash: string; storeKey?: string }> = [];
     let totalRedactions = 0;
 
     if (connector) {
       const synced = await runConnector(connector);
       for (const item of synced) {
         if (protectedFiles.has(item.sourceName)) continue;
-        const delta = await checkDeltaAndPrepare(tenantId, item.sourceName, item.content, adapter);
+        const delta = await checkDeltaAndPrepare(tenantId, item.sourceName, item.content, adapter, {
+          storeIndex: config.vectorStoreIndex,
+          allowedRoles: roles,
+          enablePiiRedaction: !!config.enablePiiRedaction,
+        });
         if (!delta.changed) {
           unchangedFiles.push(item.sourceName);
           indexedFiles.push(item.sourceName);
@@ -91,9 +101,12 @@ export async function POST(req: Request) {
         );
         totalRedactions += redactions;
         if (chunks.length > 0) {
+          if (allChunks.length + chunks.length > MAX_CHUNKS_PER_BATCH) {
+            return NextResponse.json({ error: `Ingest batch exceeds ${MAX_CHUNKS_PER_BATCH} chunk limit` }, { status: 413 });
+          }
           allChunks.push(...chunks);
           indexedFiles.push(item.sourceName);
-          pendingHashes.push({ filename: item.sourceName, hash: delta.hash });
+          pendingHashes.push({ filename: item.sourceName, hash: delta.hash, storeKey: delta.storeKey });
         }
       }
     }
@@ -102,7 +115,11 @@ export async function POST(req: Request) {
       for (const d of documents) {
         if (!isSafeFilename(d.filename)) continue;
         if (protectedFiles.has(d.filename)) continue;
-        const delta = await checkDeltaAndPrepare(tenantId, d.filename, d.content, adapter);
+        const delta = await checkDeltaAndPrepare(tenantId, d.filename, d.content, adapter, {
+          storeIndex: config.vectorStoreIndex,
+          allowedRoles: roles,
+          enablePiiRedaction: !!config.enablePiiRedaction,
+        });
         if (!delta.changed) {
           unchangedFiles.push(d.filename);
           indexedFiles.push(d.filename);
@@ -115,9 +132,12 @@ export async function POST(req: Request) {
         );
         totalRedactions += redactions;
         if (chunks.length > 0) {
+          if (allChunks.length + chunks.length > MAX_CHUNKS_PER_BATCH) {
+            return NextResponse.json({ error: `Ingest batch exceeds ${MAX_CHUNKS_PER_BATCH} chunk limit` }, { status: 413 });
+          }
           allChunks.push(...chunks);
           indexedFiles.push(d.filename);
-          pendingHashes.push({ filename: d.filename, hash: delta.hash });
+          pendingHashes.push({ filename: d.filename, hash: delta.hash, storeKey: delta.storeKey });
         }
       }
     }
@@ -129,7 +149,7 @@ export async function POST(req: Request) {
     if (allChunks.length > 0) {
       await adapter.indexDocuments(allChunks);
       indexGraphFromDocs(allChunks, tenantId);
-      pendingHashes.forEach(p => commitContentHash(tenantId, p.filename, p.hash));
+      commitContentHashes(tenantId, pendingHashes);
     }
 
     if (shouldRecordAudit(config.enableAuditLog, auth.authMode, true)) {

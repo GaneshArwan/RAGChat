@@ -3,20 +3,22 @@ import { z } from "zod";
 import { Document } from "@langchain/core/documents";
 import { ConfigSchema } from "@/lib/config";
 import { rateLimit } from "@/lib/rate-limit";
-import { getClientIp, sanitizeLog } from "@/lib/validation";
+import { getClientIp, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
 import { ConnectorPayloadSchema } from "@/lib/connectors/types";
 import { getConnectorCatalog, runConnector } from "@/lib/connectors/registry";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { clampWriteRoles, getProtectedFilenames, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
-import { checkDeltaAndPrepare, commitContentHash } from "@/lib/jobs";
+import { checkDeltaAndPrepare, commitContentHashes } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
+
+const MAX_CHUNKS_PER_BATCH = 2000;
 
 const ConnectorSyncSchema = z.object({
   connector: ConnectorPayloadSchema,
   config: ConfigSchema,
-  allowedRoles: z.array(z.string().max(64)).optional(),
+  allowedRoles: z.array(z.string().max(64)).max(20).optional(),
 });
 
 export async function GET(req: Request) {
@@ -30,10 +32,17 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   try {
     const ip = getClientIp(req);
+    if (!await rateLimit(ip, undefined, 10, 60000, "connectors")) {
+      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
+    }
+
     let body;
     try {
-      body = await req.json();
-    } catch {
+      body = await readRequestJsonBounded(req, 1_048_576);
+    } catch (err: any) {
+      if (err instanceof PayloadTooLargeError) {
+        return NextResponse.json({ error: "Connector payload exceeds maximum size limit" }, { status: 413 });
+      }
       return NextResponse.json({ error: "Invalid request JSON" }, { status: 400 });
     }
 
@@ -48,10 +57,6 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    if (!await rateLimit(ip, config, 10, 60000, "connectors")) {
-      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
-    }
-
     const rawDocs = await runConnector(connector);
     const tenantId = auth.tenantId;
     const roles = clampWriteRoles(allowedRoles, auth);
@@ -61,12 +66,16 @@ export async function POST(req: Request) {
     const allChunks: Document[] = [];
     const indexedFiles: string[] = [];
     const unchangedFiles: string[] = [];
-    const pendingHashes: Array<{ filename: string; hash: string }> = [];
+    const pendingHashes: Array<{ filename: string; hash: string; storeKey?: string }> = [];
     let totalRedactions = 0;
 
     for (const item of rawDocs) {
       if (protectedFiles.has(item.sourceName)) continue;
-      const delta = await checkDeltaAndPrepare(tenantId, item.sourceName, item.content, adapter);
+      const delta = await checkDeltaAndPrepare(tenantId, item.sourceName, item.content, adapter, {
+        storeIndex: config.vectorStoreIndex,
+        allowedRoles: roles,
+        enablePiiRedaction: !!config.enablePiiRedaction,
+      });
       if (!delta.changed) {
         unchangedFiles.push(item.sourceName);
         indexedFiles.push(item.sourceName);
@@ -85,9 +94,12 @@ export async function POST(req: Request) {
       });
       totalRedactions += redactions;
       if (chunks.length > 0) {
+        if (allChunks.length + chunks.length > MAX_CHUNKS_PER_BATCH) {
+          return NextResponse.json({ error: `Connector sync exceeds ${MAX_CHUNKS_PER_BATCH} chunk limit` }, { status: 413 });
+        }
         allChunks.push(...chunks);
         indexedFiles.push(item.sourceName);
-        pendingHashes.push({ filename: item.sourceName, hash: delta.hash });
+        pendingHashes.push({ filename: item.sourceName, hash: delta.hash, storeKey: delta.storeKey });
       }
     }
 
@@ -98,7 +110,7 @@ export async function POST(req: Request) {
     if (allChunks.length > 0) {
       await adapter.indexDocuments(allChunks);
       indexGraphFromDocs(allChunks, tenantId);
-      pendingHashes.forEach(p => commitContentHash(tenantId, p.filename, p.hash));
+      commitContentHashes(tenantId, pendingHashes);
     }
 
     if (shouldRecordAudit(config.enableAuditLog, auth.authMode)) {

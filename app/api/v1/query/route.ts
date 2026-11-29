@@ -4,7 +4,7 @@ import { generateText } from "ai";
 import { ConfigSchema } from "@/lib/config";
 import { getModelProvider } from "@/lib/models";
 import { rateLimit } from "@/lib/rate-limit";
-import { getClientIp, isSafeFilename, sanitizeLog } from "@/lib/validation";
+import { getClientIp, isSafeFilename, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { executeRetrievalPipeline, formatNumberedContext } from "@/lib/rag-pipeline";
 import { checkBearerAuth, computeGroundedness, recordAuditEvent, redactPii, shouldRecordAudit } from "@/lib/security";
@@ -12,7 +12,7 @@ import { resolveAuthContext } from "@/lib/auth";
 
 const EnterpriseQuerySchema = z.object({
   query: z.string().min(1).max(8000),
-  activeFilenames: z.array(z.string()).optional(),
+  activeFilenames: z.array(z.string().max(255)).max(200).optional(),
   config: ConfigSchema,
 });
 
@@ -32,10 +32,17 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: authCheck.error }, { status: authCheck.status });
     }
 
+    if (!await rateLimit(ip, undefined, 30, 60000, "v1:query")) {
+      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
+    }
+
     let body;
     try {
-      body = await req.json();
-    } catch {
+      body = await readRequestJsonBounded(req, 1_048_576);
+    } catch (err: any) {
+      if (err instanceof PayloadTooLargeError) {
+        return NextResponse.json({ error: "Query payload exceeds maximum size limit" }, { status: 413 });
+      }
       return NextResponse.json({ error: "Invalid request JSON" }, { status: 400 });
     }
 
@@ -48,10 +55,6 @@ export async function POST(req: Request) {
     const auth = resolveAuthContext(req, config.tenantId, config.userRoles);
     if (!auth) {
       return NextResponse.json({ error: "Unauthorized: invalid JWT" }, { status: 401 });
-    }
-
-    if (!await rateLimit(ip, config, 30, 60000, "v1:query")) {
-      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     }
 
     const tenantId = auth.tenantId;

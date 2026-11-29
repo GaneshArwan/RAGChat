@@ -4,7 +4,7 @@ import { OllamaEmbeddings as LocalEmbeddings } from "@langchain/ollama";
 import { Chroma } from "@langchain/community/vectorstores/chroma";
 import { ChromaClient } from "chromadb";
 import { AppConfig } from "./config";
-import { safeFetch } from "./connectors/types";
+import { safeFetchBounded } from "./connectors/types";
 import { TaskType } from "@google/generative-ai";
 import { Embeddings } from "@langchain/core/embeddings";
 
@@ -66,7 +66,7 @@ export function getEmbeddings(config: AppConfig) {
       return new LocalEmbeddings({
         baseUrl: baseUrl || "http://localhost:11434",
         model: modelId || "mxbai-embed-large",
-        fetch: (url: any, init: any) => safeFetch(String(url), init, 30000),
+        fetch: (url: any, init: any) => safeFetchBounded(String(url), init, 30000, 10 * 1024 * 1024),
       } as any);
     default:
       throw new Error(`Unsupported embedding provider: ${provider}`);

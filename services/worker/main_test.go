@@ -135,3 +135,14 @@ func TestSplitChunksSmallChunkClampsOverlap(t *testing.T) {
 		t.Fatalf("expected multiple chunks with clamped overlap, got %d", len(chunks))
 	}
 }
+
+func TestSplitChunksClampsTinyChunkSizeAndMaxChunks(t *testing.T) {
+	huge := strings.Repeat("a", 600_000)
+	chunks := splitChunks(huge, "huge.txt", 1, "", 1, 0)
+	if len(chunks) > maxChunksPerDoc {
+		t.Fatalf("expected at most %d chunks, got %d", maxChunksPerDoc, len(chunks))
+	}
+	if len(chunks) != maxChunksPerDoc {
+		t.Fatalf("expected clamped chunk size 100 to cap at %d chunks, got %d", maxChunksPerDoc, len(chunks))
+	}
+}

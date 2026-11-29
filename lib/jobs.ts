@@ -2,6 +2,7 @@ import crypto from "crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { IVectorStoreAdapter } from "./vector-store";
+import { deleteGraphByDoc } from "./graph-rag";
 import { sanitizeLog } from "./validation";
 
 export type JobStatus = "queued" | "running" | "completed" | "failed";
@@ -10,6 +11,7 @@ export interface IngestJob {
   id: string;
   tenantId: string;
   source: string;
+  allowedRoles?: string[];
   status: JobStatus;
   attempts: number;
   createdAt: string;
@@ -21,10 +23,33 @@ export interface IngestJob {
   error?: string;
 }
 
+export interface DeltaCheckOptions {
+  storeIndex?: string;
+  allowedRoles?: string[];
+  enablePiiRedaction?: boolean;
+}
+
 const MAX_JOBS = 200;
+const MAX_HASHES = 5000;
+const MAX_CONCURRENT_JOBS = 3;
+const MAX_PENDING_QUEUE = 50;
 const jobRegistry = new Map<string, IngestJob>();
-const contentHashRegistry = new Map<string, string>(); // `${tenantId}::${filename}` -> sha256
+const contentHashRegistry = new Map<string, string>(); // `${tenantId}::${storeKey}::${filename}` -> sha256
 let hydratedHashDir: string | null = null;
+let activeJobRunners = 0;
+const pendingJobQueue: Array<() => Promise<void>> = [];
+
+function pumpJobQueue(): void {
+  while (activeJobRunners < MAX_CONCURRENT_JOBS && pendingJobQueue.length > 0) {
+    const task = pendingJobQueue.shift();
+    if (!task) break;
+    activeJobRunners++;
+    void task().finally(() => {
+      activeJobRunners = Math.max(0, activeJobRunners - 1);
+      pumpJobQueue();
+    });
+  }
+}
 
 function ensureHashesHydrated(): void {
   const dir = process.env.RAGCHAT_STATE_DIR?.trim();
@@ -35,8 +60,10 @@ function ensureHashesHydrated(): void {
     if (!fs.existsSync(file)) return;
     const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, string>;
     contentHashRegistry.clear();
-    for (const [k, v] of Object.entries(raw || {})) {
-      if (typeof v === "string") contentHashRegistry.set(k, v);
+    const entries = Object.entries(raw || {}).filter(([, v]) => typeof v === "string");
+    const trimmed = entries.length > MAX_HASHES ? entries.slice(-MAX_HASHES) : entries;
+    for (const [k, v] of trimmed) {
+      contentHashRegistry.set(k, v);
     }
   } catch {
     // Keep empty hash registry when file is unreadable
@@ -63,46 +90,77 @@ export function computeContentHash(content: string): string {
   return crypto.createHash("sha256").update(content, "utf8").digest("hex");
 }
 
+function makeHashKey(tenantId: string, filename: string, storeKey?: string): string {
+  return storeKey ? `${tenantId}::${storeKey}::${filename}` : `${tenantId}::${filename}`;
+}
+
 /**
- * Delta-sync check: skips unchanged files and deletes stale chunks for modified files.
+ * Delta-sync check: skips unchanged files (matching store, ACLs, and PII setting) and deletes stale chunks/graph triples.
  */
 export async function checkDeltaAndPrepare(
   tenantId: string,
   filename: string,
   content: string,
-  adapter: IVectorStoreAdapter
-): Promise<{ changed: boolean; hash: string }> {
+  adapter: IVectorStoreAdapter,
+  options?: DeltaCheckOptions
+): Promise<{ changed: boolean; hash: string; storeKey: string }> {
   ensureHashesHydrated();
-  const key = `${tenantId}::${filename}`;
-  const hash = computeContentHash(content);
-  const existing = contentHashRegistry.get(key);
+  const storeKey = `${adapter.provider || "default"}:${options?.storeIndex || "default"}`;
+  const key = makeHashKey(tenantId, filename, storeKey);
+  const normalizedRoles = [...(options?.allowedRoles || [])].sort();
+  const hashInput = `${content}\0${JSON.stringify(normalizedRoles)}\0${options?.enablePiiRedaction ? "1" : "0"}`;
+  const hash = computeContentHash(hashInput);
+  const existing = contentHashRegistry.get(key) ?? (!options ? contentHashRegistry.get(`${tenantId}::${filename}`) : undefined);
 
   if (existing === hash) {
-    return { changed: false, hash };
+    return { changed: false, hash, storeKey };
   }
 
-  if (existing && existing !== hash) {
-    await adapter.deleteByFilename(filename, tenantId).catch(() => {});
+  // Delete prior vector chunks and GraphRAG triples even on cold-cache miss (existing === undefined)
+  await adapter.deleteByFilename(filename, tenantId).catch(() => {});
+  deleteGraphByDoc(filename, tenantId);
+  if (existing !== undefined) {
     contentHashRegistry.delete(key);
+    if (!options) contentHashRegistry.delete(`${tenantId}::${filename}`);
     persistHashes();
   }
-  return { changed: true, hash };
+  return { changed: true, hash, storeKey };
 }
 
-export function commitContentHash(tenantId: string, filename: string, hash: string) {
+export function commitContentHashes(
+  tenantId: string,
+  entries: Array<{ filename: string; hash: string; storeKey?: string }>
+) {
+  if (entries.length === 0) return;
   ensureHashesHydrated();
-  const key = `${tenantId}::${filename}`;
-  if (contentHashRegistry.size > 5000) {
-    const firstKey = contentHashRegistry.keys().next().value;
-    if (firstKey) contentHashRegistry.delete(firstKey);
+  for (const entry of entries) {
+    const key = makeHashKey(tenantId, entry.filename, entry.storeKey);
+    contentHashRegistry.delete(key);
+    contentHashRegistry.set(key, entry.hash);
   }
-  contentHashRegistry.set(key, hash);
+  while (contentHashRegistry.size > MAX_HASHES) {
+    const firstKey = contentHashRegistry.keys().next().value;
+    if (!firstKey) break;
+    contentHashRegistry.delete(firstKey);
+  }
   persistHashes();
+}
+
+export function commitContentHash(tenantId: string, filename: string, hash: string, storeKey?: string) {
+  commitContentHashes(tenantId, [{ filename, hash, storeKey }]);
 }
 
 export function clearContentHash(tenantId: string, filename: string) {
   ensureHashesHydrated();
-  contentHashRegistry.delete(`${tenantId}::${filename}`);
+  const legacyKey = `${tenantId}::${filename}`;
+  contentHashRegistry.delete(legacyKey);
+  const tenantPrefix = `${tenantId}::`;
+  const fileSuffix = `::${filename}`;
+  for (const key of Array.from(contentHashRegistry.keys())) {
+    if (key.startsWith(tenantPrefix) && key.endsWith(fileSuffix)) {
+      contentHashRegistry.delete(key);
+    }
+  }
   persistHashes();
 }
 
@@ -114,7 +172,8 @@ export function enqueueIngestJob(
     skippedUnchanged?: string[];
     chunkCount: number;
     redactions: number;
-  }>
+  }>,
+  allowedRoles?: string[]
 ): IngestJob {
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
@@ -122,6 +181,7 @@ export function enqueueIngestJob(
     id,
     tenantId,
     source,
+    allowedRoles,
     status: "queued",
     attempts: 0,
     createdAt: now,
@@ -138,8 +198,7 @@ export function enqueueIngestJob(
   }
   jobRegistry.set(id, job);
 
-  // Execute asynchronously with up to 2 attempts
-  void (async () => {
+  const runTask = async () => {
     const maxAttempts = 2;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       job.status = "running";
@@ -164,8 +223,17 @@ export function enqueueIngestJob(
         await new Promise(resolve => setTimeout(resolve, 400));
       }
     }
-  })();
+  };
 
+  if (pendingJobQueue.length >= MAX_PENDING_QUEUE) {
+    job.status = "failed";
+    job.error = "Job queue capacity reached; try again later";
+    job.updatedAt = new Date().toISOString();
+    return job;
+  }
+
+  pendingJobQueue.push(runTask);
+  pumpJobQueue();
   return job;
 }
 

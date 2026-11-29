@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -103,9 +104,13 @@ func sha256Hex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+const maxChunksPerDoc = 5000
+
 func splitChunks(text, filename string, page int, fallbackSection string, chunkSize, overlap int) []ChunkOutput {
 	if chunkSize <= 0 {
 		chunkSize = 1000
+	} else if chunkSize < 100 {
+		chunkSize = 100
 	}
 	if overlap < 0 || overlap >= chunkSize {
 		overlap = chunkSize / 4
@@ -158,6 +163,9 @@ func splitChunks(text, filename string, page int, fallbackSection string, chunkS
 				Section:     section,
 			})
 			idx++
+			if len(chunks) >= maxChunksPerDoc {
+				break
+			}
 		}
 		if end == len(runes) {
 			break
@@ -166,7 +174,7 @@ func splitChunks(text, filename string, page int, fallbackSection string, chunkS
 	return chunks
 }
 
-func processBatch(req ProcessRequest) ProcessResponse {
+func processBatch(ctx context.Context, req ProcessRequest) ProcessResponse {
 	n := len(req.Documents)
 	results := make([]ProcessDocResult, n)
 	if n == 0 {
@@ -185,11 +193,21 @@ func processBatch(req ProcessRequest) ProcessResponse {
 	var wg sync.WaitGroup
 
 	for i, doc := range req.Documents {
+		if ctx.Err() != nil {
+			break
+		}
 		wg.Add(1)
 		go func(idx int, d ProcessDocInput) {
 			defer wg.Done()
-			sem <- struct{}{}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
 			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				return
+			}
 
 			content := d.Content
 			redactions := 0
@@ -327,7 +345,7 @@ func newRouter() http.Handler {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "max 200 documents per batch"})
 			return
 		}
-		writeJSON(w, http.StatusOK, processBatch(req))
+		writeJSON(w, http.StatusOK, processBatch(r.Context(), req))
 	})
 
 	mux.HandleFunc("POST /v1/bm25", func(w http.ResponseWriter, r *http.Request) {

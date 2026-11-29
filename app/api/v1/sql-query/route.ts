@@ -6,7 +6,7 @@ import { generateText } from "ai";
 import { ConfigSchema } from "@/lib/config";
 import { getModelProvider } from "@/lib/models";
 import { rateLimit } from "@/lib/rate-limit";
-import { getClientIp, sanitizeLog } from "@/lib/validation";
+import { getClientIp, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
 import { assertReadOnlySelect, buildMysqlClientConfig, buildPgClientConfig } from "@/lib/connectors/types";
 import { checkBearerAuth, recordAuditEvent, redactObjectPii, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
@@ -152,10 +152,17 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: authCheck.error }, { status: authCheck.status });
     }
 
+    if (!await rateLimit(ip, undefined, 20, 60000, "v1:sql")) {
+      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
+    }
+
     let body: unknown;
     try {
-      body = await req.json();
-    } catch {
+      body = await readRequestJsonBounded(req, 1_048_576);
+    } catch (err: any) {
+      if (err instanceof PayloadTooLargeError) {
+        return NextResponse.json({ error: "SQL query request exceeds maximum size limit" }, { status: 413 });
+      }
       return NextResponse.json({ error: "Invalid request JSON" }, { status: 400 });
     }
 
@@ -170,8 +177,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized: invalid JWT" }, { status: 401 });
     }
 
-    if (!await rateLimit(ip, config, 20, 60000, "v1:sql")) {
-      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
+    if (!connectionString?.trim() && auth.authMode === "jwt-verified" && !auth.roles.includes("admin")) {
+      return NextResponse.json({ error: "Forbidden: admin role required for server database fallback" }, { status: 403 });
     }
 
     const connStr =

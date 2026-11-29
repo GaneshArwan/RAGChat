@@ -198,7 +198,7 @@ export const ConfigSchema = z.object({
 
   // Enterprise Governance & Multi-Tenancy
   tenantId: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).default("default"),
-  userRoles: z.array(z.string().max(64)).default(["member"]),
+  userRoles: z.array(z.string().max(64)).max(20).default(["member"]),
   enablePiiRedaction: z.boolean().default(false),
   enableAuditLog: z.boolean().default(true),
 

@@ -163,11 +163,14 @@ export function indexGraphFromDocs(docs: Document[], tenantId: string): number {
   const retained = existing.filter((e) => !incomingDocNames.has(e.docName));
   const newEdges: GraphEdge[] = [];
 
-  for (const doc of docs) {
+  const docLimit = Math.min(docs.length, 200);
+  for (let i = 0; i < docLimit; i++) {
+    const doc = docs[i];
     const docName = String(doc.metadata?.filename || doc.metadata?.source || "unknown");
     const allowedRoles = doc.metadata?.allowedRoles ? String(doc.metadata.allowedRoles) : undefined;
     const extracted = extractGraphTriples(doc.pageContent, docName, safeTenant, allowedRoles);
     newEdges.push(...extracted);
+    if (newEdges.length >= MAX_EDGES_PER_TENANT) break;
   }
 
   const combined = [...retained, ...newEdges].slice(-MAX_EDGES_PER_TENANT);

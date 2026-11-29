@@ -737,3 +737,100 @@ test("loop sweep 5 hardening: canUseServerEnvCreds path/query, normalizeCleanBas
   assert.equal(await rateLimitMod.rateLimit(attackerIp, rogueConfig, 1, 60000, "chat"), true);
   assert.equal(await rateLimitMod.rateLimit(attackerIp, rogueConfig, 1, 60000, "chat"), false);
 });
+
+test("loop sweep 6 hardening: ReDoS linearity, bounded request readers, delta-sync store/ACL keying", async () => {
+  const tHtmlStart = Date.now();
+  const stripped = connectorTypes.htmlToText("<script".repeat(40000) + "<".repeat(80000) + " ".repeat(80000) + "<p>ok</p>");
+  assert.ok(Date.now() - tHtmlStart < 500);
+  assert.ok(stripped.includes("ok"));
+
+  const tSanStart = Date.now();
+  assert.equal(validation.sanitizeLog(":".repeat(80000)).length, 8192);
+  assert.ok(Date.now() - tSanStart < 200);
+  assert.equal(validation.sanitizeLog("redis://user:secret@host:6379"), "redis://user:[REDACTED_PASSWORD]@host:6379");
+
+  const tPiiStart = Date.now();
+  const piiRes = security.redactPii("a.".repeat(40000) + "@x");
+  assert.ok(Date.now() - tPiiStart < 200);
+  assert.equal(piiRes.redactions, 0);
+  assert.equal(security.redactPii("Contact alice@example.com").text, "Contact [REDACTED_EMAIL]");
+
+  const tCtxStart = Date.now();
+  const ctx = ragPipeline.formatNumberedContext(
+    [
+      new Document({ pageContent: "<|".repeat(30000), metadata: { filename: "a.md", page: 1 } }),
+      new Document({ pageContent: "clean<|im_end|>text", metadata: { filename: "b.md", page: 1 } }),
+    ],
+    "json"
+  );
+  assert.ok(Date.now() - tCtxStart < 200);
+  assert.ok(ctx.includes("cleantext"));
+
+  const bigReq = new Request("http://localhost/api/test", {
+    method: "POST",
+    body: JSON.stringify({ data: "x".repeat(5000) }),
+    headers: { "content-type": "application/json" },
+  });
+  await assert.rejects(
+    () => validation.readRequestJsonBounded(bigReq, 1024),
+    (err) => err instanceof validation.PayloadTooLargeError && err.status === 413
+  );
+
+  let deletedCalls = 0;
+  const makeMockAdapter = (provider) => ({
+    provider,
+    async indexDocuments() {},
+    async similaritySearchWithScore() { return []; },
+    async getAllByFilenames() { return []; },
+    async listDocuments() { return []; },
+    async deleteByFilename() { deletedCalls++; },
+    async healthCheck() { return true; },
+  });
+
+  const chromaMock = makeMockAdapter("chroma");
+  const qdrantMock = makeMockAdapter("qdrant");
+
+  // Cold cache (existing === undefined) still triggers deleteByFilename
+  const d1 = await jobs.checkDeltaAndPrepare("t-delta", "doc.md", "hello", chromaMock, {
+    storeIndex: "idx1",
+    allowedRoles: ["member"],
+    enablePiiRedaction: false,
+  });
+  assert.equal(d1.changed, true);
+  assert.equal(deletedCalls, 1);
+
+  jobs.commitContentHashes("t-delta", [{ filename: "doc.md", hash: d1.hash, storeKey: d1.storeKey }]);
+
+  // Same store + ACL + PII -> unchanged
+  const d2 = await jobs.checkDeltaAndPrepare("t-delta", "doc.md", "hello", chromaMock, {
+    storeIndex: "idx1",
+    allowedRoles: ["member"],
+    enablePiiRedaction: false,
+  });
+  assert.equal(d2.changed, false);
+
+  // Different vector store provider -> changed
+  const d3 = await jobs.checkDeltaAndPrepare("t-delta", "doc.md", "hello", qdrantMock, {
+    storeIndex: "idx1",
+    allowedRoles: ["member"],
+    enablePiiRedaction: false,
+  });
+  assert.equal(d3.changed, true);
+
+  // Different ACL role -> changed
+  const d4 = await jobs.checkDeltaAndPrepare("t-delta", "doc.md", "hello", chromaMock, {
+    storeIndex: "idx1",
+    allowedRoles: ["admin"],
+    enablePiiRedaction: false,
+  });
+  assert.equal(d4.changed, true);
+
+  // clearContentHash clears scoped keys too
+  jobs.clearContentHash("t-delta", "doc.md");
+  const d5 = await jobs.checkDeltaAndPrepare("t-delta", "doc.md", "hello", chromaMock, {
+    storeIndex: "idx1",
+    allowedRoles: ["member"],
+    enablePiiRedaction: false,
+  });
+  assert.equal(d5.changed, true);
+});

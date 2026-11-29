@@ -5,7 +5,7 @@ import { rateLimit } from "@/lib/rate-limit";
 import { ConfigSchema, AppConfig } from "@/lib/config";
 import { Document } from "@langchain/core/documents";
 import { wrapWithProviderCache } from "@/lib/cache";
-import { sanitizeLog, isSafeFilename, getClientIp } from "@/lib/validation";
+import { sanitizeLog, isSafeFilename, getClientIp, readRequestJsonBounded, PayloadTooLargeError } from "@/lib/validation";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { computeGroundedness, recordAuditEvent, redactPii, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
@@ -17,23 +17,23 @@ import {
 } from "@/lib/rag-pipeline";
 
 const MessagePartSchema = z.looseObject({
-  type: z.string(),
-  text: z.string().optional(),
+  type: z.string().max(64),
+  text: z.string().max(32_000).optional(),
   data: z.any().optional(),
-  reasoning: z.string().optional(),
+  reasoning: z.string().max(32_000).optional(),
 });
 
 const MessageSchema = z.object({
   role: z.enum(["user", "assistant"]),
-  content: z.string().optional(),
-  parts: z.array(MessagePartSchema).optional(),
+  content: z.string().max(32_000).optional(),
+  parts: z.array(MessagePartSchema).max(20).optional(),
 });
 
 const ChatSchema = z.object({
-  messages: z.array(MessageSchema).optional(),
-  prompt: z.string().optional(),
+  messages: z.array(MessageSchema).max(100).optional(),
+  prompt: z.string().max(32_000).optional(),
   config: ConfigSchema,
-  activeFilenames: z.array(z.string()).optional(),
+  activeFilenames: z.array(z.string().max(255)).max(100).optional(),
 });
 
 function extractContent(message: z.infer<typeof MessageSchema>): string {
@@ -56,10 +56,17 @@ const jsonError = (error: string, status: number) =>
 export async function POST(req: Request) {
   try {
     const ip = getClientIp(req);
+    if (!await rateLimit(ip, undefined, 20, 60000, "chat")) {
+      return jsonError("Too many requests", 429);
+    }
+
     let body;
     try {
-      body = await req.json();
-    } catch {
+      body = await readRequestJsonBounded(req, 1_048_576);
+    } catch (err: any) {
+      if (err instanceof PayloadTooLargeError) {
+        return jsonError("Request payload exceeds maximum size limit", 413);
+      }
       return jsonError("Invalid request JSON", 400);
     }
     const validationResult = ChatSchema.safeParse(body);
@@ -69,11 +76,6 @@ export async function POST(req: Request) {
     }
     
     const { messages: schemaMessages, config, activeFilenames } = validationResult.data;
-
-    // Distributed Rate Limiting (checks Redis if configured in UI)
-    if (!await rateLimit(ip, config, 20, 60000, "chat")) {
-      return jsonError("Too many requests", 429);
-    }
 
     if (config.provider === "custom") {
       if (!config.baseUrl) {

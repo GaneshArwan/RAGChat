@@ -53,45 +53,45 @@ export interface ConnectorDocument {
 export const ConnectorPayloadSchema = z.object({
   type: z.enum(CONNECTOR_TYPES),
   // Web / Sitemap
-  url: z.string().optional(),
+  url: z.string().max(2048).optional(),
   maxPages: z.number().int().min(1).max(25).optional(),
   // GitHub
-  repo: z.string().optional(),
-  branch: z.string().optional(),
-  pathPrefix: z.string().optional(),
+  repo: z.string().max(256).optional(),
+  branch: z.string().max(128).optional(),
+  pathPrefix: z.string().max(512).optional(),
   includeIssues: z.boolean().optional(),
   // Shared API auth
-  apiToken: z.string().optional(),
-  email: z.string().optional(),
-  baseUrl: z.string().optional(),
+  apiToken: z.string().max(4096).optional(),
+  email: z.string().max(256).optional(),
+  baseUrl: z.string().max(2048).optional(),
   // Notion / Confluence / Jira / Asana / Linear / Slack
-  query: z.string().optional(),
-  spaceKey: z.string().optional(),
-  jql: z.string().optional(),
-  projectId: z.string().optional(),
-  teamId: z.string().optional(),
-  channelId: z.string().optional(),
+  query: z.string().max(16_000).optional(),
+  spaceKey: z.string().max(128).optional(),
+  jql: z.string().max(4096).optional(),
+  projectId: z.string().max(256).optional(),
+  teamId: z.string().max(256).optional(),
+  channelId: z.string().max(256).optional(),
   // S3 / MinIO
-  bucket: z.string().optional(),
-  prefix: z.string().optional(),
-  region: z.string().optional(),
-  accessKeyId: z.string().optional(),
-  secretAccessKey: z.string().optional(),
-  endpoint: z.string().optional(),
+  bucket: z.string().max(256).optional(),
+  prefix: z.string().max(512).optional(),
+  region: z.string().max(64).optional(),
+  accessKeyId: z.string().max(256).optional(),
+  secretAccessKey: z.string().max(512).optional(),
+  endpoint: z.string().max(2048).optional(),
   // Google Drive / SharePoint
-  folderId: z.string().optional(),
-  siteId: z.string().optional(),
-  driveId: z.string().optional(),
+  folderId: z.string().max(256).optional(),
+  siteId: z.string().max(256).optional(),
+  driveId: z.string().max(256).optional(),
   // PostgreSQL & Universal Databases / APIs
-  connectionString: z.string().optional(),
-  tables: z.array(z.string().regex(/^[a-zA-Z0-9_.]+$/)).optional(),
-  sqlQuery: z.string().optional(),
+  connectionString: z.string().max(2048).optional(),
+  tables: z.array(z.string().max(128).regex(/^[a-zA-Z0-9_.]+$/)).max(50).optional(),
+  sqlQuery: z.string().max(16_000).optional(),
   maxRows: z.number().int().min(1).max(500).optional(),
-  warehouseId: z.string().optional(),
-  tableName: z.string().optional(),
-  indexName: z.string().optional(),
-  keyPattern: z.string().optional(),
-  authHeaderName: z.string().optional(),
+  warehouseId: z.string().max(256).optional(),
+  tableName: z.string().max(256).optional(),
+  indexName: z.string().max(256).optional(),
+  keyPattern: z.string().max(256).optional(),
+  authHeaderName: z.string().max(128).optional(),
 });
 
 export type ConnectorPayload = z.infer<typeof ConnectorPayloadSchema>;
@@ -398,20 +398,90 @@ export async function safeFetch(url: string, init?: RequestInit, timeoutMs: numb
   throw new Error("Too many redirects");
 }
 
+export async function safeFetchBounded(
+  url: string,
+  init?: RequestInit,
+  timeoutMs: number = 15000,
+  maxNonStreamBytes: number = 10 * 1024 * 1024
+): Promise<Response> {
+  const res = await safeFetch(url, init, timeoutMs);
+  const contentType = (res.headers.get("content-type") || "").toLowerCase();
+  if (contentType.includes("text/event-stream")) {
+    return res;
+  }
+  const cl = res.headers.get("content-length");
+  if (cl) {
+    const declared = Number(cl);
+    if (Number.isFinite(declared) && declared > maxNonStreamBytes) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error("Upstream response exceeds maximum allowed size");
+    }
+  }
+  if (!res.body) return res;
+  let total = 0;
+  const limiter = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      total += chunk.byteLength;
+      if (total > maxNonStreamBytes) {
+        controller.error(new Error("Upstream response exceeds maximum allowed size"));
+        return;
+      }
+      controller.enqueue(chunk);
+    },
+  });
+  return new Response(res.body.pipeThrough(limiter), {
+    status: res.status,
+    statusText: res.statusText,
+    headers: res.headers,
+  });
+}
+
+function stripHtmlTagBlock(input: string, tag: string): string {
+  const lower = input.toLowerCase();
+  const openNeedle = `<${tag}`;
+  const closeNeedle = `</${tag}`;
+  let out = "";
+  let pos = 0;
+  while (pos < input.length) {
+    const start = lower.indexOf(openNeedle, pos);
+    if (start === -1) {
+      out += input.slice(pos);
+      break;
+    }
+    const nextChar = lower[start + openNeedle.length];
+    if (nextChar && nextChar !== ">" && !/\s/.test(nextChar)) {
+      out += input.slice(pos, start + openNeedle.length);
+      pos = start + openNeedle.length;
+      continue;
+    }
+    out += input.slice(pos, start);
+    const closeIdx = lower.indexOf(closeNeedle, start + openNeedle.length);
+    if (closeIdx === -1) {
+      break;
+    }
+    const closeEnd = lower.indexOf(">", closeIdx + closeNeedle.length);
+    pos = closeEnd === -1 ? input.length : closeEnd + 1;
+  }
+  return out;
+}
+
 export function htmlToText(html: string): string {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, "")
-    .replace(/<style[\s\S]*?<\/style>/gi, "")
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, "")
+  let out = stripHtmlTagBlock(html, "script");
+  out = stripHtmlTagBlock(out, "style");
+  out = stripHtmlTagBlock(out, "noscript");
+  out = out
     .replace(/<\/(p|div|li|h[1-6]|tr|br|section|article)>/gi, "\n")
-    .replace(/<[^>]+>/g, " ")
+    .replace(/<[^<>]+>/g, " ")
     .replace(/&nbsp;/gi, " ")
     .replace(/&amp;/gi, "&")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
     .replace(/&quot;/gi, "\"")
-    .replace(/[ \t]+/g, " ")
-    .replace(/[ \t]*\n[ \t]*/g, "\n")
+    .replace(/[ \t]+/g, " ");
+  return out
+    .split("\n")
+    .map(line => line.trim())
+    .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }

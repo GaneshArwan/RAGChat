@@ -4,11 +4,11 @@ import { z } from "zod";
 import { Document } from "@langchain/core/documents";
 import { ConfigSchema } from "@/lib/config";
 import { rateLimit } from "@/lib/rate-limit";
-import { getClientIp, isSafeFilename, sanitizeLog } from "@/lib/validation";
+import { getClientIp, isSafeFilename, PayloadTooLargeError, readRequestTextBounded, sanitizeLog } from "@/lib/validation";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
-import { checkDeltaAndPrepare, commitContentHash, enqueueIngestJob } from "@/lib/jobs";
+import { checkDeltaAndPrepare, commitContentHashes, enqueueIngestJob } from "@/lib/jobs";
 import { getProtectedFilenames, recordAuditEvent } from "@/lib/security";
 import { sanitizeConnectorSourceName } from "@/lib/connectors/types";
 
@@ -144,9 +144,17 @@ export async function POST(
       return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     }
 
-    const rawBody = await req.text();
-    if (!rawBody || rawBody.length > 2_000_000) {
-      return NextResponse.json({ error: "Invalid or oversized webhook payload" }, { status: 400 });
+    let rawBody: string;
+    try {
+      rawBody = await readRequestTextBounded(req, 2_000_000);
+    } catch (err: any) {
+      if (err instanceof PayloadTooLargeError) {
+        return NextResponse.json({ error: "Oversized webhook payload" }, { status: 413 });
+      }
+      return NextResponse.json({ error: "Invalid webhook payload" }, { status: 400 });
+    }
+    if (!rawBody) {
+      return NextResponse.json({ error: "Empty webhook payload" }, { status: 400 });
     }
 
     const authCheck = verifyWebhookSignature(req, rawBody, provider);
@@ -213,15 +221,16 @@ export async function POST(
     }
 
     const config = parsedConfig.data;
+    // Webhook payloads never grant admin privileges; clamp writes to ["member"]
+    const roles = ["member"];
     const job = enqueueIngestJob(tenantId, `webhook:${provider}`, async () => {
-      const roles = config.userRoles || ["member"];
       const adapter = getVectorStoreAdapter({ ...config, tenantId });
       const protectedFiles = await getProtectedFilenames(adapter, tenantId, roles);
       const allChunks: Document[] = [];
       const indexedFiles: string[] = [];
       const skippedUnchanged: string[] = [];
       const skippedProtected: string[] = [];
-      const pendingHashes: Array<{ filename: string; hash: string }> = [];
+      const pendingHashes: Array<{ filename: string; hash: string; storeKey?: string }> = [];
       let totalRedactions = 0;
 
       for (const item of docsToSync) {
@@ -229,7 +238,11 @@ export async function POST(
           skippedProtected.push(item.filename);
           continue;
         }
-        const delta = await checkDeltaAndPrepare(tenantId, item.filename, item.content, adapter);
+        const delta = await checkDeltaAndPrepare(tenantId, item.filename, item.content, adapter, {
+          storeIndex: config.vectorStoreIndex,
+          allowedRoles: roles,
+          enablePiiRedaction: !!config.enablePiiRedaction,
+        });
         if (!delta.changed) {
           skippedUnchanged.push(item.filename);
           continue;
@@ -243,14 +256,14 @@ export async function POST(
         if (chunks.length > 0) {
           allChunks.push(...chunks);
           indexedFiles.push(item.filename);
-          pendingHashes.push({ filename: item.filename, hash: delta.hash });
+          pendingHashes.push({ filename: item.filename, hash: delta.hash, storeKey: delta.storeKey });
         }
       }
 
       if (allChunks.length > 0) {
         await adapter.indexDocuments(allChunks);
         indexGraphFromDocs(allChunks, tenantId);
-        pendingHashes.forEach((p) => commitContentHash(tenantId, p.filename, p.hash));
+        commitContentHashes(tenantId, pendingHashes);
       }
 
       recordAuditEvent({
@@ -264,7 +277,7 @@ export async function POST(
       });
 
       return { indexedFiles, skippedUnchanged, skippedProtected, chunkCount: allChunks.length, redactions: totalRedactions };
-    });
+    }, roles);
 
     console.log(`[Webhook:${sanitizeLog(provider)}] Queued sync job ${job.id} for tenant=${sanitizeLog(tenantId)}`);
     return NextResponse.json({ accepted: true, queued: true, provider, jobId: job.id }, { status: 202 });

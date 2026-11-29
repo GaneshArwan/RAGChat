@@ -7,7 +7,7 @@ import { AppConfig, canUseServerEnvCreds, validateSafeUrl } from "./config";
 import { getEmbeddings, getChromaClient, getChromaUrl } from "./embeddings";
 import { hasDocumentAccess } from "./security";
 import { sanitizeLog } from "./validation";
-import { safeFetch } from "./connectors/types";
+import { readResponseJsonBounded, safeFetch } from "./connectors/types";
 
 export interface IVectorStoreAdapter {
   provider: "chroma" | "qdrant" | "pinecone";
@@ -49,11 +49,18 @@ class ChromaAdapter implements IVectorStoreAdapter {
     this.collectionName = config?.vectorStoreIndex || "rag-chat";
   }
 
-  private async getStore(readOnly: boolean = false) {
+  private getCollectionName(tenantId?: string): string {
+    const t = tenantId?.trim() || "default";
+    if (t === "default") return this.collectionName;
+    const safeTenant = t.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 48) || "default";
+    return `${this.collectionName}__${safeTenant}`;
+  }
+
+  private async getStore(readOnly: boolean = false, tenantId?: string) {
     const url = getChromaUrl();
     const embeddings = readOnly || !this.config ? new NoOpEmbeddings({}) : getEmbeddings(this.config);
     return await Chroma.fromExistingCollection(embeddings, {
-      collectionName: this.collectionName,
+      collectionName: this.getCollectionName(tenantId),
       index: getChromaClient(url),
     });
   }
@@ -62,10 +69,19 @@ class ChromaAdapter implements IVectorStoreAdapter {
     if (!this.config) throw new Error("Configuration is required for indexing");
     const embeddings = getEmbeddings(this.config);
     const url = getChromaUrl();
-    await Chroma.fromDocuments(docs, embeddings, {
-      collectionName: this.collectionName,
-      index: getChromaClient(url),
-    });
+    const byTenant = new Map<string, Document[]>();
+    for (const d of docs) {
+      const t = String(d.metadata?.tenantId || "default");
+      const list = byTenant.get(t) || [];
+      list.push(d);
+      byTenant.set(t, list);
+    }
+    for (const [t, tenantDocs] of byTenant.entries()) {
+      await Chroma.fromDocuments(tenantDocs, embeddings, {
+        collectionName: this.getCollectionName(t),
+        index: getChromaClient(url),
+      });
+    }
   }
 
   async similaritySearchWithScore(
@@ -75,7 +91,7 @@ class ChromaAdapter implements IVectorStoreAdapter {
     tenantId: string,
     userRoles: string[]
   ): Promise<Array<[Document, number]>> {
-    const store = await this.getStore(false);
+    const store = await this.getStore(false, tenantId);
     const whereFilter: any =
       tenantId !== "default"
         ? { $and: [{ filename: { $in: filenames } }, { tenantId: { $eq: tenantId } }] }
@@ -97,7 +113,7 @@ class ChromaAdapter implements IVectorStoreAdapter {
     const client = getChromaClient(url);
     let collection;
     try {
-      collection = await client.getCollection({ name: this.collectionName });
+      collection = await client.getCollection({ name: this.getCollectionName(tenantId) });
     } catch {
       return [];
     }
@@ -122,7 +138,7 @@ class ChromaAdapter implements IVectorStoreAdapter {
     const client = getChromaClient(url);
     let collection;
     try {
-      collection = await client.getCollection({ name: this.collectionName });
+      collection = await client.getCollection({ name: this.getCollectionName(tenantId) });
     } catch (err: any) {
       const msg = `${err?.name || ""} ${err?.message || ""}`.toLowerCase();
       if (msg.includes("notfound") || msg.includes("not found") || msg.includes("does not exist")) {
@@ -146,7 +162,7 @@ class ChromaAdapter implements IVectorStoreAdapter {
     const client = getChromaClient(url);
     let collection;
     try {
-      collection = await client.getCollection({ name: this.collectionName });
+      collection = await client.getCollection({ name: this.getCollectionName(tenantId) });
     } catch (err: any) {
       const msg = `${err?.name || ""} ${err?.message || ""}`.toLowerCase();
       if (msg.includes("notfound") || msg.includes("not found") || msg.includes("does not exist")) {
@@ -316,9 +332,10 @@ export class QdrantAdapter implements IVectorStoreAdapter {
       15000
     );
     if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
       throw new Error(`Qdrant search failed (${res.status})`);
     }
-    const data = await res.json();
+    const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
     const hits = Array.isArray(data?.result) ? data.result : [];
     const mapped: Array<[Document, number]> = [];
     for (const hit of hits) {
@@ -340,7 +357,7 @@ export class QdrantAdapter implements IVectorStoreAdapter {
   ): Promise<Document[]> {
     const docs: Document[] = [];
     let offset: any = undefined;
-    while (docs.length < limit) {
+    for (let page = 0; page < 20 && docs.length < limit; page++) {
       const pageLimit = Math.min(250, limit - docs.length);
       const res = await this.fetchQdrant(
         `/collections/${encodeURIComponent(this.collection)}/points/scroll`,
@@ -360,8 +377,11 @@ export class QdrantAdapter implements IVectorStoreAdapter {
         },
         15000
       );
-      if (!res.ok) break;
-      const data = await res.json();
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        break;
+      }
+      const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
       const points = Array.isArray(data?.result?.points) ? data.result.points : [];
       for (const p of points) {
         const { pageContent, ...meta } = p?.payload || {};
@@ -393,8 +413,11 @@ export class QdrantAdapter implements IVectorStoreAdapter {
         },
         10000
       );
-      if (!res.ok) break;
-      const data = await res.json();
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        break;
+      }
+      const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
       const points = Array.isArray(data?.result?.points) ? data.result.points : [];
       for (const p of points) {
         const meta = p?.payload || {};
@@ -559,9 +582,10 @@ export class PineconeAdapter implements IVectorStoreAdapter {
       15000
     );
     if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
       throw new Error(`Pinecone query failed (${res.status})`);
     }
-    const data = await res.json();
+    const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
     const matches = Array.isArray(data?.matches) ? data.matches : [];
     const results: Array<[Document, number]> = [];
     for (const m of matches) {
@@ -575,18 +599,24 @@ export class PineconeAdapter implements IVectorStoreAdapter {
     return results.slice(0, k);
   }
 
-  private async listAllVectorIds(tenantId: string, maxVectors: number = 1000): Promise<string[]> {
+  private async listAllVectorIds(tenantId: string, maxVectors: number = 50000): Promise<string[]> {
     const allIds: string[] = [];
     let paginationToken: string | undefined;
-    for (let page = 0; page < 10 && allIds.length < maxVectors; page++) {
+    const maxPages = Math.min(500, Math.ceil(maxVectors / 100));
+    for (let page = 0; page < maxPages && allIds.length < maxVectors; page++) {
       const qs = new URLSearchParams({
         namespace: tenantId,
         limit: String(Math.min(100, maxVectors - allIds.length)),
       });
       if (paginationToken) qs.set("paginationToken", paginationToken);
       const listRes = await this.fetchPinecone(`/vectors/list?${qs.toString()}`, undefined, 10000);
-      if (!listRes.ok) break;
-      const listData = await listRes.json();
+      if (!listRes.ok) {
+        await listRes.body?.cancel().catch(() => {});
+        const err: any = new Error(`Pinecone list failed (${listRes.status})`);
+        err.status = listRes.status;
+        throw err;
+      }
+      const listData = await readResponseJsonBounded(listRes, 2 * 1024 * 1024);
       const ids: string[] = (listData?.vectors || []).map((v: any) => v.id).filter(Boolean);
       allIds.push(...ids);
       paginationToken = listData?.pagination?.next;
@@ -602,8 +632,11 @@ export class PineconeAdapter implements IVectorStoreAdapter {
       const params = new URLSearchParams({ namespace: tenantId });
       batch.forEach(id => params.append("ids", id));
       const fetchRes = await this.fetchPinecone(`/vectors/fetch?${params.toString()}`, undefined, 15000);
-      if (!fetchRes.ok) continue;
-      const fetchData = await fetchRes.json();
+      if (!fetchRes.ok) {
+        await fetchRes.body?.cancel().catch(() => {});
+        continue;
+      }
+      const fetchData = await readResponseJsonBounded(fetchRes, 2 * 1024 * 1024);
       Object.assign(merged, fetchData?.vectors || {});
     }
     return merged;
@@ -637,7 +670,7 @@ export class PineconeAdapter implements IVectorStoreAdapter {
 
   async listDocuments(tenantId: string, userRoles: string[]): Promise<string[]> {
     try {
-      const ids = await this.listAllVectorIds(tenantId, 1000);
+      const ids = await this.listAllVectorIds(tenantId, 50000);
       if (ids.length === 0) return [];
       const vectors = await this.fetchVectorsByIds(tenantId, ids);
       const filenames = new Set<string>();
@@ -654,7 +687,31 @@ export class PineconeAdapter implements IVectorStoreAdapter {
   }
 
   async deleteByFilename(filename: string, tenantId: string): Promise<void> {
-    const ids = await this.listAllVectorIds(tenantId, 1000);
+    let ids: string[];
+    try {
+      ids = await this.listAllVectorIds(tenantId, 50000);
+    } catch (err: any) {
+      if (err?.status === 400 || err?.status === 404) {
+        // Fallback for Pod-based Pinecone indexes that do not support /vectors/list
+        const filterRes = await this.fetchPinecone(
+          `/vectors/delete`,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              namespace: tenantId,
+              filter: { filename: { $eq: filename } },
+            }),
+          },
+          15000
+        );
+        if (!filterRes.ok) {
+          await filterRes.body?.cancel().catch(() => {});
+          throw new Error(`Pinecone delete failed (${filterRes.status})`);
+        }
+        return;
+      }
+      throw err;
+    }
     if (ids.length === 0) return;
     const vectors = await this.fetchVectorsByIds(tenantId, ids);
     const matchingIds: string[] = [];
@@ -677,6 +734,7 @@ export class PineconeAdapter implements IVectorStoreAdapter {
         15000
       );
       if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
         throw new Error(`Pinecone delete failed (${res.status})`);
       }
     }

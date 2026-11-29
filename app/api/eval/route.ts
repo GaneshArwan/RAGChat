@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { ConfigSchema } from "@/lib/config";
 import { rateLimit } from "@/lib/rate-limit";
-import { getClientIp, isSafeFilename, sanitizeLog } from "@/lib/validation";
+import { getClientIp, isSafeFilename, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
 import { resolveAuthContext } from "@/lib/auth";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { evaluateRagCases } from "@/lib/eval";
@@ -10,7 +10,7 @@ import { recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 
 const EvalRequestSchema = z.object({
   config: ConfigSchema,
-  activeFilenames: z.array(z.string()).optional(),
+  activeFilenames: z.array(z.string().max(255)).max(200).optional(),
   cases: z.array(z.object({
     question: z.string().min(1).max(2000),
     expectedKeywords: z.array(z.string().max(100)).max(15).optional(),
@@ -21,10 +21,17 @@ const EvalRequestSchema = z.object({
 export async function POST(req: Request) {
   const ip = getClientIp(req);
   try {
+    if (!await rateLimit(ip, undefined, 10, 60000, "eval")) {
+      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
+    }
+
     let body;
     try {
-      body = await req.json();
-    } catch {
+      body = await readRequestJsonBounded(req, 1_048_576);
+    } catch (err: any) {
+      if (err instanceof PayloadTooLargeError) {
+        return NextResponse.json({ error: "Evaluation payload exceeds maximum size limit" }, { status: 413 });
+      }
       return NextResponse.json({ error: "Invalid request JSON" }, { status: 400 });
     }
 
@@ -37,10 +44,6 @@ export async function POST(req: Request) {
     const auth = resolveAuthContext(req, config.tenantId, config.userRoles);
     if (!auth) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    if (!await rateLimit(ip, config, 10, 60000, "eval")) {
-      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     }
 
     const adapter = getVectorStoreAdapter(config);

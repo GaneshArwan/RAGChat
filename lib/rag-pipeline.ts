@@ -6,7 +6,7 @@ import { sanitizeLog } from "./validation";
 import type { IVectorStoreAdapter } from "./vector-store";
 import { PipelineTracer, StageTrace } from "./telemetry";
 import { queryGraphContext } from "./graph-rag";
-import { safeFetch } from "./connectors/types";
+import { readResponseJsonBounded, safeFetch } from "./connectors/types";
 import { bm25ViaWorkerOrLocal } from "./worker-client";
 
 const STOPWORDS = new Set([
@@ -242,11 +242,12 @@ export async function rerankDocuments(
     );
 
     if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
       console.warn(`[RAG] Rerank failed (${res.status}), falling back to top-${topN} RRF results.`);
       return { docs: docs.slice(0, topN), reranked: false };
     }
 
-    const data = await res.json();
+    const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
     const items: Array<{ index: number }> = Array.isArray(data.results)
       ? data.results
       : Array.isArray(data.data)
@@ -290,8 +291,28 @@ export function sortDocsDeterministically(docs: Document[]): Document[] {
   });
 }
 
+function stripSpecialTokens(text: string): string {
+  let out = "";
+  let pos = 0;
+  while (pos < text.length) {
+    const start = text.indexOf("<|", pos);
+    if (start === -1) {
+      out += text.slice(pos);
+      break;
+    }
+    const end = text.indexOf("|>", start + 2);
+    if (end === -1) {
+      out += text.slice(pos);
+      break;
+    }
+    out += text.slice(pos, start);
+    pos = end + 2;
+  }
+  return out.trim();
+}
+
 export function formatNumberedContext(docs: Document[], format: "json" | "toon"): string {
-  const clean = (text: string) => text.replace(/<\|.*?\|>/g, "").trim();
+  const clean = (text: string) => stripSpecialTokens(text);
 
   if (format === "json") {
     return JSON.stringify(

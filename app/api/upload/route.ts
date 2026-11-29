@@ -7,19 +7,21 @@ import { DocxLoader } from "@langchain/community/document_loaders/fs/docx";
 import { ConfigSchema } from "@/lib/config";
 import { Document } from "@langchain/core/documents";
 import { rateLimit } from "@/lib/rate-limit";
-import { sanitizeLog, isSafeFilename, getClientIp } from "@/lib/validation";
+import { sanitizeLog, isSafeFilename, getClientIp, readFormDataBounded, PayloadTooLargeError } from "@/lib/validation";
 import { parseCsv } from "@/lib/connectors/types";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { clampWriteRoles, getProtectedFilenames, normalizeRoles, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { getModelProvider } from "@/lib/models";
 import { resolveAuthContext } from "@/lib/auth";
-import { checkDeltaAndPrepare, commitContentHash } from "@/lib/jobs";
+import { checkDeltaAndPrepare, commitContentHashes } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp"]);
 const MAX_UPLOAD_FILES = 20;
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 50 * 1024 * 1024;
+const MAX_EXTRACTED_CHARS_PER_FILE = 2_000_000;
+const MAX_CHUNKS_PER_BATCH = 2000;
 
 export async function POST(req: Request) {
   try {
@@ -33,7 +35,22 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Expected multipart/form-data request" }, { status: 400 });
     }
 
-    const formData = await req.formData();
+    if (process.env.RAGCHAT_JWT_SECRET?.trim()) {
+      const earlyAuth = resolveAuthContext(req);
+      if (!earlyAuth) {
+        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      }
+    }
+
+    let formData: FormData;
+    try {
+      formData = await readFormDataBounded(req, MAX_TOTAL_BYTES + 2 * 1024 * 1024);
+    } catch (err: any) {
+      if (err instanceof PayloadTooLargeError) {
+        return NextResponse.json({ error: "Upload exceeds maximum size limit" }, { status: 413 });
+      }
+      return NextResponse.json({ error: "Invalid multipart form data" }, { status: 400 });
+    }
     const files = formData.getAll("files").filter((f): f is File => f instanceof File);
     const configRaw = formData.get("config") as string;
     const allowedRolesRaw = formData.get("allowedRoles") as string | null;
@@ -85,7 +102,7 @@ export async function POST(req: Request) {
     const indexedFiles: string[] = [];
     const skippedFiles: string[] = [];
     const unchangedFiles: string[] = [];
-    const pendingHashes: Array<{ filename: string; hash: string }> = [];
+    const pendingHashes: Array<{ filename: string; hash: string; storeKey?: string }> = [];
     let totalRedactions = 0;
 
     for (const file of files) {
@@ -154,15 +171,22 @@ export async function POST(req: Request) {
           continue;
         }
 
-        const combinedContent = docs.map(d => d.pageContent).join("\n");
-        const delta = await checkDeltaAndPrepare(tenantId, file.name, combinedContent, adapter);
+        const combinedContent = docs.map(d => d.pageContent).join("\n").slice(0, MAX_EXTRACTED_CHARS_PER_FILE);
+        const boundedDocs = combinedContent.length < docs.map(d => d.pageContent).join("\n").length
+          ? [new Document({ pageContent: combinedContent, metadata: docs[0]?.metadata || { source: file.name } })]
+          : docs;
+        const delta = await checkDeltaAndPrepare(tenantId, file.name, combinedContent, adapter, {
+          storeIndex: config.vectorStoreIndex,
+          allowedRoles,
+          enablePiiRedaction: !!config.enablePiiRedaction,
+        });
         if (!delta.changed) {
           unchangedFiles.push(file.name);
           indexedFiles.push(file.name);
           continue;
         }
 
-        const { chunks, redactions } = await chunkDocumentsWithContext(docs, file.name, {
+        const { chunks, redactions } = await chunkDocumentsWithContext(boundedDocs, file.name, {
           tenantId,
           allowedRoles,
           enablePiiRedaction: !!config.enablePiiRedaction,
@@ -170,9 +194,12 @@ export async function POST(req: Request) {
         });
         totalRedactions += redactions;
         if (chunks.length > 0) {
+          if (allDocs.length + chunks.length > MAX_CHUNKS_PER_BATCH) {
+            return NextResponse.json({ error: `Batch exceeds ${MAX_CHUNKS_PER_BATCH} chunk limit` }, { status: 413 });
+          }
           allDocs.push(...chunks);
           indexedFiles.push(file.name);
-          pendingHashes.push({ filename: file.name, hash: delta.hash });
+          pendingHashes.push({ filename: file.name, hash: delta.hash, storeKey: delta.storeKey });
         } else {
           skippedFiles.push(file.name);
         }
@@ -189,7 +216,7 @@ export async function POST(req: Request) {
     if (allDocs.length > 0) {
       await adapter.indexDocuments(allDocs);
       indexGraphFromDocs(allDocs, tenantId);
-      pendingHashes.forEach(p => commitContentHash(tenantId, p.filename, p.hash));
+      commitContentHashes(tenantId, pendingHashes);
     }
 
     if (shouldRecordAudit(config.enableAuditLog, auth.authMode)) {
