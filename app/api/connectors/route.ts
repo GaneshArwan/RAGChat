@@ -4,7 +4,7 @@ import { Document } from "@langchain/core/documents";
 import { ConfigSchema } from "@/lib/config";
 import { rateLimit } from "@/lib/rate-limit";
 import { getClientIp, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
-import { ConnectorPayloadSchema } from "@/lib/connectors/types";
+import { ConnectorPayloadSchema, usesServerConnectorEnv } from "@/lib/connectors/types";
 import { getConnectorCatalog, runConnector } from "@/lib/connectors/registry";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
@@ -55,6 +55,13 @@ export async function POST(req: Request) {
     const auth = resolveAuthContext(req, config.tenantId, config.userRoles);
     if (!auth) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    if (usesServerConnectorEnv(connector) && auth.authMode === "jwt-verified" && !auth.roles.includes("admin")) {
+      return NextResponse.json(
+        { error: "Forbidden: admin role required to use server-configured connector credentials" },
+        { status: 403 }
+      );
     }
 
     const rawDocs = await runConnector(connector);

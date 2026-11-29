@@ -39,6 +39,23 @@ class NoOpEmbeddings extends Embeddings {
   }
 }
 
+export function formatChromaCollectionName(baseCollection: string, tenantId?: string): string {
+  const t = tenantId?.trim() || "default";
+  const cleanedBase = (
+    baseCollection
+      .replace(/[^a-zA-Z0-9_-]/g, "_")
+      .replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, "") || "rag-chat"
+  ).slice(0, 24).replace(/[^a-zA-Z0-9]+$/, "");
+  const base = cleanedBase.length >= 3 ? cleanedBase : "rag-chat";
+  if (t === "default") return base;
+  const hash = crypto.createHash("sha256").update(t).digest("hex").slice(0, 12);
+  const safePrefix = t
+    .replace(/[^a-zA-Z0-9_-]/g, "_")
+    .replace(/^[^a-zA-Z0-9]+/, "")
+    .slice(0, 24);
+  return safePrefix ? `${base}__${safePrefix}_${hash}` : `${base}__t_${hash}`;
+}
+
 class ChromaAdapter implements IVectorStoreAdapter {
   provider: "chroma" = "chroma";
   private config?: AppConfig;
@@ -50,10 +67,7 @@ class ChromaAdapter implements IVectorStoreAdapter {
   }
 
   private getCollectionName(tenantId?: string): string {
-    const t = tenantId?.trim() || "default";
-    if (t === "default") return this.collectionName;
-    const safeTenant = t.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 48) || "default";
-    return `${this.collectionName}__${safeTenant}`;
+    return formatChromaCollectionName(this.collectionName, tenantId);
   }
 
   private async getStore(readOnly: boolean = false, tenantId?: string) {

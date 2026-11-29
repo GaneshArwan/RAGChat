@@ -194,7 +194,7 @@ export const ConfigSchema = z.object({
   vectorStoreProvider: z.enum(["chroma", "qdrant", "pinecone"]).optional(),
   vectorStoreUrl: z.string().optional(),
   vectorStoreApiKey: z.string().optional(),
-  vectorStoreIndex: z.string().optional(),
+  vectorStoreIndex: z.string().max(128).optional(),
 
   // Enterprise Governance & Multi-Tenancy
   tenantId: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).default("default"),

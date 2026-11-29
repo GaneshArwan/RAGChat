@@ -1,7 +1,7 @@
 import dns from "node:dns/promises";
 import net from "node:net";
 import { z } from "zod";
-import { isSafeHost, validateSafeUrl } from "../config";
+import { canUseServerEnvCreds, isSafeHost, validateSafeUrl } from "../config";
 
 export const CONNECTOR_TYPES = [
   "web",
@@ -95,6 +95,68 @@ export const ConnectorPayloadSchema = z.object({
 });
 
 export type ConnectorPayload = z.infer<typeof ConnectorPayloadSchema>;
+
+/**
+ * Returns true when running this connector would rely on server-side `.env` credentials or endpoints.
+ */
+export function usesServerConnectorEnv(input: ConnectorPayload): boolean {
+  const has = (val?: string) => Boolean(val?.trim());
+  switch (input.type) {
+    case "web":
+    case "graphql":
+    case "rest_api":
+      return false;
+    case "postgres":
+    case "mysql":
+    case "redis_db":
+      return !has(input.connectionString);
+    case "s3":
+      return (
+        !has(input.accessKeyId) ||
+        !has(input.secretAccessKey) ||
+        (!has(input.endpoint) && Boolean(process.env.S3_ENDPOINT?.trim()))
+      );
+    case "dynamodb":
+      return (
+        !has(input.accessKeyId) ||
+        !has(input.secretAccessKey) ||
+        (!has(input.endpoint) && Boolean(process.env.DYNAMODB_ENDPOINT?.trim()))
+      );
+    case "github":
+      return !has(input.apiToken) && Boolean(process.env.GITHUB_TOKEN?.trim());
+    case "bigquery":
+    case "firestore":
+      return !has(input.apiToken) || !has(input.projectId);
+    case "salesforce":
+    case "snowflake":
+    case "mongodb":
+    case "supabase":
+    case "turso":
+      return !has(input.baseUrl) || !has(input.apiToken);
+    case "zendesk":
+    case "confluence":
+    case "jira":
+      return !has(input.baseUrl) || !has(input.apiToken) || !has(input.email);
+    case "clickhouse":
+      return (
+        !has(input.baseUrl) ||
+        (canUseServerEnvCreds(input.baseUrl, process.env.CLICKHOUSE_URL) &&
+          ((!has(input.apiToken) && Boolean(process.env.CLICKHOUSE_PASSWORD?.trim())) ||
+            (!has(input.email) && Boolean(process.env.CLICKHOUSE_USER?.trim()))))
+      );
+    case "elasticsearch":
+      return (
+        !has(input.baseUrl) ||
+        (canUseServerEnvCreds(input.baseUrl, process.env.ELASTICSEARCH_URL) &&
+          !has(input.apiToken) &&
+          Boolean(process.env.ELASTICSEARCH_API_KEY?.trim()))
+      );
+    case "databricks":
+      return !has(input.baseUrl) || !has(input.apiToken) || !has(input.warehouseId);
+    default:
+      return !has(input.apiToken);
+  }
+}
 
 export async function assertSafeHostDns(
   hostname: string

@@ -834,3 +834,44 @@ test("loop sweep 6 hardening: ReDoS linearity, bounded request readers, delta-sy
   });
   assert.equal(d5.changed, true);
 });
+
+test("loop sweep 7 hardening: usesServerConnectorEnv and Chroma collection naming compliance", () => {
+  assert.equal(connectorTypes.usesServerConnectorEnv({ type: "web", url: "https://example.com" }), false);
+  assert.equal(connectorTypes.usesServerConnectorEnv({ type: "graphql", url: "https://api.example.com/graphql" }), false);
+  assert.equal(connectorTypes.usesServerConnectorEnv({ type: "rest_api", url: "https://api.example.com/v1" }), false);
+
+  assert.equal(connectorTypes.usesServerConnectorEnv({ type: "postgres" }), true);
+  assert.equal(connectorTypes.usesServerConnectorEnv({ type: "postgres", connectionString: "postgresql://u:p@db.example/d" }), false);
+  assert.equal(connectorTypes.usesServerConnectorEnv({ type: "mysql" }), true);
+  assert.equal(connectorTypes.usesServerConnectorEnv({ type: "mysql", connectionString: "mysql://u:p@db.example/d" }), false);
+  assert.equal(connectorTypes.usesServerConnectorEnv({ type: "redis_db" }), true);
+  assert.equal(connectorTypes.usesServerConnectorEnv({ type: "redis_db", connectionString: "redis://cache.example:6379" }), false);
+
+  assert.equal(connectorTypes.usesServerConnectorEnv({ type: "s3", bucket: "b" }), true);
+  assert.equal(
+    connectorTypes.usesServerConnectorEnv({ type: "s3", bucket: "b", endpoint: "https://s3.example", accessKeyId: "k", secretAccessKey: "s" }),
+    false
+  );
+  assert.equal(connectorTypes.usesServerConnectorEnv({ type: "salesforce", baseUrl: "https://sf.example" }), true);
+  assert.equal(connectorTypes.usesServerConnectorEnv({ type: "salesforce", baseUrl: "https://sf.example", apiToken: "tok" }), false);
+  assert.equal(connectorTypes.usesServerConnectorEnv({ type: "jira", baseUrl: "https://j.example", apiToken: "tok" }), true);
+  assert.equal(connectorTypes.usesServerConnectorEnv({ type: "jira", baseUrl: "https://j.example", apiToken: "tok", email: "a@b.com" }), false);
+
+  const chromaRe = /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,61}[a-zA-Z0-9]$/;
+  assert.equal(vectorStore.formatChromaCollectionName("rag-chat", "default"), "rag-chat");
+
+  const trailingUnderscore = vectorStore.formatChromaCollectionName("rag-chat", "acme_");
+  assert.match(trailingUnderscore, chromaRe);
+  const onlyDashes = vectorStore.formatChromaCollectionName("rag-chat", "---");
+  assert.match(onlyDashes, chromaRe);
+  const longBase = vectorStore.formatChromaCollectionName("very_long_collection_name_exceeding_fifty_characters_total", "tenant_a");
+  assert.match(longBase, chromaRe);
+
+  const t1 = "org_prod_cluster_us_east_tenant_namespace_00001_alpha_64char_a";
+  const t2 = "org_prod_cluster_us_east_tenant_namespace_00001_alpha_64char_b";
+  const c1 = vectorStore.formatChromaCollectionName("rag-chat", t1);
+  const c2 = vectorStore.formatChromaCollectionName("rag-chat", t2);
+  assert.match(c1, chromaRe);
+  assert.match(c2, chromaRe);
+  assert.notEqual(c1, c2);
+});
