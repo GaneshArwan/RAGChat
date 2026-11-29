@@ -96,14 +96,17 @@ export const ConnectorPayloadSchema = z.object({
 
 export type ConnectorPayload = z.infer<typeof ConnectorPayloadSchema>;
 
-export async function assertSafeHostDns(hostname: string): Promise<void> {
+export async function assertSafeHostDns(
+  hostname: string
+): Promise<{ address: string; family: 4 | 6 } | null> {
   if (!isSafeHost(hostname)) {
     throw new Error("Blocked unsafe or private network host");
   }
   if (process.env.NODE_ENV === "production") {
     const bareHost = hostname.trim().replace(/^\[|\]$/g, "");
-    if (net.isIP(bareHost) === 0) {
-      let records: Array<{ address: string }>;
+    const ipVer = net.isIP(bareHost);
+    if (ipVer === 0) {
+      let records: Array<{ address: string; family: number }>;
       try {
         records = await dns.lookup(bareHost, { all: true });
       } catch {
@@ -112,8 +115,120 @@ export async function assertSafeHostDns(hostname: string): Promise<void> {
       if (!records.length || records.some(r => !isSafeHost(r.address))) {
         throw new Error("Blocked DNS resolution to private or internal network");
       }
+      const first = records[0];
+      return { address: first.address, family: first.family === 6 ? 6 : 4 };
+    }
+    return { address: bareHost, family: ipVer === 6 ? 6 : 4 };
+  }
+  return null;
+}
+
+const FORBIDDEN_DB_QUERY_PARAMS = new Set([
+  "host",
+  "hostaddr",
+  "socketpath",
+  "path",
+  "sslkey",
+  "sslcert",
+  "sslrootcert",
+  "sslpassword",
+  "multiplestatements",
+  "insecureauth",
+  "localinfile",
+  "infile",
+  "passfile",
+  "service",
+  "servicefile",
+]);
+
+export function assertSafeDbUrlParams(parsed: URL): void {
+  for (const key of parsed.searchParams.keys()) {
+    if (FORBIDDEN_DB_QUERY_PARAMS.has(key.toLowerCase())) {
+      throw new Error(`Disallowed database connection parameter: ${key}`);
     }
   }
+}
+
+export async function buildPgClientConfig(
+  connStr: string,
+  isClientSupplied: boolean
+): Promise<Record<string, any>> {
+  const parsed = new URL(connStr);
+  if (!["postgres:", "postgresql:"].includes(parsed.protocol)) {
+    throw new Error("Invalid PostgreSQL URL protocol");
+  }
+  let host = parsed.hostname.replace(/^\[|\]$/g, "");
+  if (isClientSupplied) {
+    assertSafeDbUrlParams(parsed);
+    const resolved = await assertSafeHostDns(parsed.hostname);
+    if (resolved) host = resolved.address;
+  }
+  const sslMode = (parsed.searchParams.get("sslmode") || "").toLowerCase();
+  const useSsl = ["require", "verify-ca", "verify-full"].includes(sslMode) || parsed.searchParams.get("ssl") === "true";
+  return {
+    host,
+    port: parsed.port ? parseInt(parsed.port, 10) : 5432,
+    user: parsed.username ? decodeURIComponent(parsed.username) : undefined,
+    password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
+    database: parsed.pathname.replace(/^\//, "") || undefined,
+    ssl: useSsl ? { servername: parsed.hostname.replace(/^\[|\]$/g, "") } : undefined,
+    connectionTimeoutMillis: 8000,
+    query_timeout: 10000,
+  };
+}
+
+export async function buildMysqlClientConfig(
+  connStr: string,
+  isClientSupplied: boolean
+): Promise<Record<string, any>> {
+  const parsed = new URL(connStr);
+  if (!["mysql:", "mysql2:"].includes(parsed.protocol)) {
+    throw new Error("Invalid MySQL URL protocol");
+  }
+  let host = parsed.hostname.replace(/^\[|\]$/g, "");
+  if (isClientSupplied) {
+    assertSafeDbUrlParams(parsed);
+    const resolved = await assertSafeHostDns(parsed.hostname);
+    if (resolved) host = resolved.address;
+  }
+  const sslMode = (parsed.searchParams.get("sslmode") || "").toLowerCase();
+  const useSsl = parsed.searchParams.get("ssl") === "true" || ["require", "verify-ca", "verify-full"].includes(sslMode);
+  return {
+    host,
+    port: parsed.port ? parseInt(parsed.port, 10) : 3306,
+    user: parsed.username ? decodeURIComponent(parsed.username) : undefined,
+    password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
+    database: parsed.pathname.replace(/^\//, "") || undefined,
+    multipleStatements: false,
+    ssl: useSsl ? { servername: parsed.hostname.replace(/^\[|\]$/g, "") } : undefined,
+    connectTimeout: 8000,
+  };
+}
+
+export async function buildRedisClientOptions(
+  connStr: string,
+  isClientSupplied: boolean
+): Promise<Record<string, any>> {
+  const parsed = new URL(connStr);
+  if (!["redis:", "rediss:"].includes(parsed.protocol)) {
+    throw new Error("Invalid Redis URL protocol");
+  }
+  let host = parsed.hostname.replace(/^\[|\]$/g, "");
+  if (isClientSupplied) {
+    assertSafeDbUrlParams(parsed);
+    const resolved = await assertSafeHostDns(parsed.hostname);
+    if (resolved) host = resolved.address;
+  }
+  const dbPath = parsed.pathname.replace(/^\//, "");
+  const dbNum = dbPath && /^\d+$/.test(dbPath) ? parseInt(dbPath, 10) : 0;
+  return {
+    host,
+    port: parsed.port ? parseInt(parsed.port, 10) : 6379,
+    username: parsed.username ? decodeURIComponent(parsed.username) : undefined,
+    password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
+    db: dbNum,
+    tls: parsed.protocol === "rediss:" ? { servername: parsed.hostname.replace(/^\[|\]$/g, "") } : undefined,
+  };
 }
 
 async function assertSafeTargetUrl(targetUrl: string): Promise<void> {
@@ -125,6 +240,34 @@ async function assertSafeTargetUrl(targetUrl: string): Promise<void> {
     throw new Error("Only HTTP/HTTPS targets are permitted");
   }
   await assertSafeHostDns(parsed.hostname);
+}
+
+let cachedSafeDispatcher: any = null;
+async function getSafeDispatcher(): Promise<any> {
+  if (process.env.NODE_ENV !== "production") return undefined;
+  if (cachedSafeDispatcher) return cachedSafeDispatcher;
+  const { Agent } = await import("undici");
+  cachedSafeDispatcher = new Agent({
+    connect: {
+      lookup(hostname: string, options: any, callback: any) {
+        if (!isSafeHost(hostname)) {
+          return callback(new Error("Blocked unsafe or private network host"));
+        }
+        dns.lookup(hostname, { all: true })
+          .then((records) => {
+            if (!records.length || records.some(r => !isSafeHost(r.address))) {
+              return callback(new Error("Blocked DNS resolution to private or internal network"));
+            }
+            if (options?.all) {
+              return callback(null, records);
+            }
+            return callback(null, records[0].address, records[0].family);
+          })
+          .catch((err) => callback(err));
+      },
+    },
+  });
+  return cachedSafeDispatcher;
 }
 
 export async function readResponseTextBounded(
@@ -171,6 +314,7 @@ export async function safeFetch(url: string, init?: RequestInit, timeoutMs: numb
   let currentUrl = url;
   let currentInit: RequestInit = { ...init };
   const maxRedirects = 3;
+  const dispatcher = await getSafeDispatcher();
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
     await assertSafeTargetUrl(currentUrl);
@@ -178,7 +322,8 @@ export async function safeFetch(url: string, init?: RequestInit, timeoutMs: numb
       ...currentInit,
       redirect: "manual",
       signal: AbortSignal.timeout(timeoutMs),
-    });
+      ...(dispatcher ? { dispatcher } : {}),
+    } as any);
 
     if ([301, 302, 303, 307, 308].includes(res.status)) {
       const location = res.headers.get("location");
@@ -278,11 +423,11 @@ const FORBIDDEN_SQL_WORDS = /\b(insert|update|delete|drop|alter|create|truncate|
 
 function hasBalancedParens(sql: string, backslashEscapes: boolean): boolean {
   let depth = 0;
-  let quote: "'" | '"' | null = null;
+  let quote: "'" | '"' | "`" | null = null;
   for (let i = 0; i < sql.length; i++) {
     const ch = sql[i];
     if (quote) {
-      if (backslashEscapes && ch === "\\") {
+      if (backslashEscapes && quote !== "`" && ch === "\\") {
         // Skip escaped character in MySQL-style backslash-escaping mode
         i++;
         continue;
@@ -296,7 +441,7 @@ function hasBalancedParens(sql: string, backslashEscapes: boolean): boolean {
       }
       continue;
     }
-    if (ch === "'" || ch === '"') {
+    if (ch === "'" || ch === '"' || ch === "`") {
       quote = ch;
     } else if (ch === "(") {
       depth++;
@@ -314,6 +459,9 @@ export function assertReadOnlySelect(sql: string, fallback?: string): string {
   if (raw.includes(";")) throw new Error("Multiple SQL statements are prohibited");
   if (/--|\/\*|\*\/|#/.test(raw)) {
     throw new Error("SQL comments are prohibited in read-only queries");
+  }
+  if (/\$\$|\$[A-Za-z_][A-Za-z0-9_]*\$/.test(raw)) {
+    throw new Error("Dollar-quoted SQL strings are prohibited in read-only queries");
   }
   if (!/^(select|with)\b/i.test(raw)) {
     throw new Error("Only read-only SELECT or WITH queries are permitted");

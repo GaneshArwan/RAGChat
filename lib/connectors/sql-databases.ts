@@ -1,27 +1,16 @@
 import mysql from "mysql2/promise";
-import { canUseServerEnvCreds, isSafeHost } from "../config";
-import { assertReadOnlySelect, assertSafeHostDns, ConnectorDocument, ConnectorPayload, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { canUseServerEnvCreds } from "../config";
+import { assertReadOnlySelect, buildMysqlClientConfig, ConnectorDocument, ConnectorPayload, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchMysqlConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const connStr = input.connectionString?.trim() || process.env.MYSQL_URL || "";
   if (!connStr) throw new Error("MySQL connection URL is required (UI or MYSQL_URL env)");
 
   const parsed = new URL(connStr);
-  if (!["mysql:", "mysql2:"].includes(parsed.protocol)) {
-    throw new Error("Invalid MySQL URL protocol");
-  }
-  if (input.connectionString?.trim()) {
-    if (!isSafeHost(parsed.hostname)) {
-      throw new Error("MySQL host is blocked by network safety policy");
-    }
-    await assertSafeHostDns(parsed.hostname);
-  }
+  const mysqlConfig = await buildMysqlClientConfig(connStr, Boolean(input.connectionString?.trim()));
 
   const maxRows = Math.min(500, input.maxRows || 100);
-  const conn = await mysql.createConnection({
-    uri: connStr,
-    connectTimeout: 8000,
-  });
+  const conn = await mysql.createConnection(mysqlConfig);
 
   try {
     await conn.query("START TRANSACTION READ ONLY");

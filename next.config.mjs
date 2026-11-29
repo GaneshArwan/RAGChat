@@ -4,7 +4,7 @@ import path from "path";
 const nextConfig = {
   ...(process.env.DOCKER_BUILD === "1" ? { output: "standalone" } : {}),
   outputFileTracingRoot: path.join(process.cwd(), "./"),
-  serverExternalPackages: ["chromadb", "pdf-parse", "pg", "mysql2"],
+  serverExternalPackages: ["chromadb", "pdf-parse", "pg", "mysql2", "undici"],
   async headers() {
     return [
       {

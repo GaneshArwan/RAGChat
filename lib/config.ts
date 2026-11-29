@@ -1,23 +1,53 @@
 import { z } from "zod";
 
-function extractMappedIpv4(host: string): string | null {
-  const compressedDotted = host.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i);
-  if (compressedDotted) return compressedDotted[1];
-  const compressedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
-  if (compressedHex) {
-    const hi = parseInt(compressedHex[1], 16);
-    const lo = parseInt(compressedHex[2], 16);
-    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+function expandIpv6Hextets(raw: string): number[] | null {
+  let addr = raw.toLowerCase().trim();
+  if (addr.includes("%")) addr = addr.split("%")[0];
+  if (!addr) return null;
+
+  // Convert trailing dotted IPv4 (e.g. ::ffff:127.0.0.1) to two 16-bit hex groups
+  const lastColon = addr.lastIndexOf(":");
+  if (lastColon !== -1 && addr.slice(lastColon + 1).includes(".")) {
+    const ipv4Part = addr.slice(lastColon + 1);
+    const octets = ipv4Part.split(".");
+    if (octets.length !== 4 || octets.some(o => !/^\d{1,3}$/.test(o) || Number(o) > 255)) {
+      return null;
+    }
+    const nums = octets.map(Number);
+    const hi = ((nums[0] << 8) | nums[1]).toString(16);
+    const lo = ((nums[2] << 8) | nums[3]).toString(16);
+    addr = `${addr.slice(0, lastColon + 1)}${hi}:${lo}`;
   }
-  const expandedDotted = host.match(/^(?:0{1,4}:){5}ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i);
-  if (expandedDotted) return expandedDotted[1];
-  const expandedHex = host.match(/^(?:0{1,4}:){5}ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
-  if (expandedHex) {
-    const hi = parseInt(expandedHex[1], 16);
-    const lo = parseInt(expandedHex[2], 16);
-    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+
+  const dbl = addr.split("::");
+  if (dbl.length > 2) return null;
+
+  const parseSide = (side: string): number[] | null => {
+    if (!side) return [];
+    const parts = side.split(":");
+    const out: number[] = [];
+    for (const p of parts) {
+      if (!/^[0-9a-f]{1,4}$/i.test(p)) return null;
+      out.push(parseInt(p, 16));
+    }
+    return out;
+  };
+
+  if (dbl.length === 1) {
+    const groups = parseSide(dbl[0]);
+    return groups && groups.length === 8 ? groups : null;
   }
-  return null;
+
+  const left = parseSide(dbl[0]);
+  const right = parseSide(dbl[1]);
+  if (!left || !right) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...new Array(missing).fill(0), ...right];
+}
+
+function hextetsToIpv4(hi: number, lo: number): string {
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
 }
 
 export function canUseServerEnvCreds(clientUrl?: string, envUrl?: string): boolean {
@@ -50,20 +80,43 @@ export function isSafeHost(hostname: string): boolean {
     host === "127.0.0.1" ||
     host.startsWith("127.") ||
     host === "0.0.0.0" ||
-    host.startsWith("0.") ||
-    host === "::1" ||
-    host === "::" ||
-    /^(0{1,4}:){7}0{1,4}$/.test(host) ||
-    /^(0{1,4}:){7}0{0,3}1$/.test(host)
+    host.startsWith("0.")
   ) {
     return false;
   }
-  if (host.startsWith("::ffff:") || /^(?:0{1,4}:){5}ffff:/i.test(host)) {
-    const mapped = extractMappedIpv4(host);
-    return mapped ? isSafeHost(mapped) : false;
+  if (host.includes(":")) {
+    const h = expandIpv6Hextets(host);
+    if (!h) return false;
+    const isZero0to5 = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0;
+    // Unspecified :: and loopback ::1
+    if (isZero0to5 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) return false;
+    // IPv4-compatible ::/96
+    if (isZero0to5) return isSafeHost(hextetsToIpv4(h[6], h[7]));
+    // IPv4-mapped ::ffff:0:0/96
+    if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) {
+      return isSafeHost(hextetsToIpv4(h[6], h[7]));
+    }
+    // IPv4-translated ::ffff:0:0:0/96
+    if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) {
+      return isSafeHost(hextetsToIpv4(h[6], h[7]));
+    }
+    // NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48
+    if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+      return isSafeHost(hextetsToIpv4(h[6], h[7]));
+    }
+    if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 1) return false;
+    // 6to4 2002::/16
+    if (h[0] === 0x2002) return isSafeHost(hextetsToIpv4(h[1], h[2]));
+    // ULA fc00::/7, Link-local fe80::/10, Site-local fec0::/10, Multicast ff00::/8, Doc 2001:db8::/32
+    if ((h[0] & 0xfe00) === 0xfc00) return false;
+    if ((h[0] & 0xffc0) === 0xfe80) return false;
+    if ((h[0] & 0xffc0) === 0xfec0) return false;
+    if ((h[0] & 0xff00) === 0xff00) return false;
+    if (h[0] === 0x2001 && h[1] === 0x0db8) return false;
+    return true;
   }
   // Reject single-label hostnames (e.g., internal Docker service names "redis", "worker")
-  if (!host.includes(":") && !host.includes(".")) {
+  if (!host.includes(".")) {
     return false;
   }
   // Reject non-canonical numeric/hex/octal/short IPv4 representations
@@ -83,9 +136,6 @@ export function isSafeHost(hostname: string): boolean {
     /^169\.254\./,
   ];
   if (privatePatterns.some(pattern => pattern.test(host))) return false;
-  if (/^(fc|fd)[0-9a-f]{2}:/i.test(host) || /^fe[89ab][0-9a-f]:/i.test(host)) {
-    return false;
-  }
   return true;
 }
 

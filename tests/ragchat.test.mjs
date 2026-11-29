@@ -572,3 +572,53 @@ test("final sweep hardening: JWT alg/nbf, safeFetch protocol, bounded reader, co
     /Invalid custom auth header name/
   );
 });
+
+test("loop sweep 2 hardening: IPv6 transition ranges, DB param stripping, SQL dollar-quotes & backticks", async () => {
+  const prevEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = "production";
+  try {
+    assert.equal(config.isSafeHost("[::7f00:1]"), false);
+    assert.equal(config.isSafeHost("[::a9fe:a9fe]"), false);
+    assert.equal(config.isSafeHost("[::ffff:0:7f00:1]"), false);
+    assert.equal(config.isSafeHost("[64:ff9b::a9fe:a9fe]"), false);
+    assert.equal(config.isSafeHost("[fec0::1]"), false);
+    assert.equal(config.isSafeHost("[ff02::1]"), false);
+    assert.equal(config.isSafeHost("0:0::1"), false);
+    assert.equal(config.isSafeHost("::0:1"), false);
+    assert.equal(config.isSafeHost("0:0::0"), false);
+    assert.equal(config.isSafeHost("2606:4700:4700::1111"), true);
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+  }
+
+  await assert.rejects(
+    () => connectorTypes.buildPgClientConfig("postgresql://u:p@db.example.com/app?host=127.0.0.1", true),
+    /Disallowed database connection parameter/
+  );
+  await assert.rejects(
+    () => connectorTypes.buildPgClientConfig("postgresql://u:p@db.example.com/app?sslkey=/etc/passwd", true),
+    /Disallowed database connection parameter/
+  );
+  await assert.rejects(
+    () => connectorTypes.buildMysqlClientConfig("mysql://u:p@db.example.com/app?socketPath=/var/run/mysqld/mysqld.sock", true),
+    /Disallowed database connection parameter/
+  );
+  await assert.rejects(
+    () => connectorTypes.buildMysqlClientConfig("mysql://u:p@db.example.com/app?multipleStatements=true", true),
+    /Disallowed database connection parameter/
+  );
+  await assert.rejects(
+    () => connectorTypes.buildRedisClientOptions("redis://cache.example.com:6379/0?path=/tmp/redis.sock", true),
+    /Disallowed database connection parameter/
+  );
+
+  const pgCfg = await connectorTypes.buildPgClientConfig("postgresql://user:pass@1.1.1.1:5432/mydb?sslmode=require", false);
+  assert.equal(pgCfg.host, "1.1.1.1");
+  assert.equal(pgCfg.port, 5432);
+  assert.equal(pgCfg.database, "mydb");
+  assert.ok(pgCfg.ssl);
+
+  assert.throws(() => connectorTypes.assertReadOnlySelect("SELECT $$'$$ ) AS _rag_sub UNION ALL SELECT * FROM ( SELECT $$'$$"));
+  assert.throws(() => connectorTypes.assertReadOnlySelect("SELECT `'` ) AS _rag_sub UNION ALL SELECT * FROM ( SELECT `'`"));
+  assert.equal(connectorTypes.assertReadOnlySelect("SELECT `id`, `name` FROM `users`"), "SELECT `id`, `name` FROM `users`");
+});

@@ -3,11 +3,11 @@ import { z } from "zod";
 import { Client as PgClient } from "pg";
 import mysql from "mysql2/promise";
 import { generateText } from "ai";
-import { ConfigSchema, isSafeHost } from "@/lib/config";
+import { ConfigSchema } from "@/lib/config";
 import { getModelProvider } from "@/lib/models";
 import { rateLimit } from "@/lib/rate-limit";
 import { getClientIp, sanitizeLog } from "@/lib/validation";
-import { assertReadOnlySelect, assertSafeHostDns } from "@/lib/connectors/types";
+import { assertReadOnlySelect, buildMysqlClientConfig, buildPgClientConfig } from "@/lib/connectors/types";
 import { checkBearerAuth, recordAuditEvent, redactObjectPii, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
 
@@ -27,11 +27,11 @@ function extractCleanSql(rawText: string): string {
 }
 
 async function introspectAndRunPostgres(
-  connStr: string,
+  clientConfig: Record<string, any>,
   maxRows: number,
   buildSql: (schemaSummary: string) => Promise<string>
 ): Promise<{ sql: string; rows: any[]; schemaTables: string[] }> {
-  const client = new PgClient({ connectionString: connStr, connectionTimeoutMillis: 8000 });
+  const client = new PgClient(clientConfig);
   await client.connect();
   try {
     await client.query("BEGIN READ ONLY");
@@ -80,12 +80,12 @@ async function introspectAndRunPostgres(
 }
 
 async function introspectAndRunMysql(
-  connStr: string,
+  mysqlConfig: Record<string, any>,
   dbName: string,
   maxRows: number,
   buildSql: (schemaSummary: string) => Promise<string>
 ): Promise<{ sql: string; rows: any[]; schemaTables: string[] }> {
-  const conn = await mysql.createConnection({ uri: connStr, connectTimeout: 8000 });
+  const conn = await mysql.createConnection(mysqlConfig);
   try {
     await conn.query("START TRANSACTION READ ONLY");
     const [colRows] = await conn.query(
@@ -196,15 +196,11 @@ export async function POST(req: Request) {
       dbType === "postgres"
         ? ["postgres:", "postgresql:"].includes(parsedUrl.protocol)
         : ["mysql:", "mysql2:"].includes(parsedUrl.protocol);
-    if (!validProto) {
-      return NextResponse.json({ error: `Invalid ${dbType} URL protocol` }, { status: 400 });
-    }
-    if (connectionString?.trim()) {
-      if (!isSafeHost(parsedUrl.hostname)) {
-        return NextResponse.json({ error: "Database host blocked by network safety policy" }, { status: 403 });
-      }
-      await assertSafeHostDns(parsedUrl.hostname);
-    }
+    const isClientConnStr = Boolean(connectionString?.trim());
+    const dbClientConfig =
+      dbType === "postgres"
+        ? await buildPgClientConfig(connStr, isClientConnStr)
+        : await buildMysqlClientConfig(connStr, isClientConnStr);
 
     const model = getModelProvider(config);
     const buildSql = async (schemaSummary: string) => {
@@ -229,9 +225,9 @@ export async function POST(req: Request) {
 
     const result =
       dbType === "postgres"
-        ? await introspectAndRunPostgres(connStr, maxRows, buildSql)
+        ? await introspectAndRunPostgres(dbClientConfig, maxRows, buildSql)
         : await introspectAndRunMysql(
-            connStr,
+            dbClientConfig,
             parsedUrl.pathname.replace(/^\//, ""),
             maxRows,
             buildSql

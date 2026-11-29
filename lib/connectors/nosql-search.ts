@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import Redis from "ioredis";
-import { canUseServerEnvCreds, isSafeHost } from "../config";
-import { assertSafeHostDns, ConnectorDocument, ConnectorPayload, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { canUseServerEnvCreds } from "../config";
+import { buildRedisClientOptions, ConnectorDocument, ConnectorPayload, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export function unwrapFirestoreValue(val: any): any {
   if (!val || typeof val !== "object") return val;
@@ -245,19 +245,12 @@ export async function fetchRedisDbConnector(input: ConnectorPayload): Promise<Co
   if (!connStr) throw new Error("Redis connection URL is required");
 
   const parsed = new URL(connStr);
-  if (!["redis:", "rediss:"].includes(parsed.protocol)) {
-    throw new Error("Invalid Redis URL protocol");
-  }
-  if (input.connectionString?.trim()) {
-    if (!isSafeHost(parsed.hostname)) {
-      throw new Error("Redis host is blocked by network safety policy");
-    }
-    await assertSafeHostDns(parsed.hostname);
-  }
+  const redisOpts = await buildRedisClientOptions(connStr, Boolean(input.connectionString?.trim()));
 
   const pattern = input.keyPattern?.trim() || "*";
   const maxKeys = Math.min(100, input.maxRows || 50);
-  const client = new Redis(connStr, {
+  const client = new Redis({
+    ...redisOpts,
     maxRetriesPerRequest: 1,
     connectTimeout: 4000,
     retryStrategy: () => null,

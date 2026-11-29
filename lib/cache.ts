@@ -2,7 +2,7 @@ import { GoogleAICacheManager } from "@google/generative-ai/server";
 import { Redis as UpstashRedis } from "@upstash/redis";
 import Redis, { RedisOptions } from "ioredis";
 import { AppConfig, canUseServerEnvCreds, validateSafeUrl, isSafeHost } from "./config";
-import { assertSafeHostDns } from "./connectors/types";
+import { assertSafeHostDns, buildRedisClientOptions } from "./connectors/types";
 import crypto from "crypto";
 import { sanitizeLog } from "./validation";
 
@@ -99,30 +99,32 @@ async function getRedisClient(config: AppConfig): Promise<IRedisClient | null> {
         return null;
       }
       try {
-        await assertSafeHostDns(new URL(url).hostname);
+        const redisOpts = await buildRedisClientOptions(url, true);
+        return new StandardDriver(redisOpts);
       } catch {
-        console.error("[Cache] Blocked Redis DNS target:", sanitizeLog(url));
+        console.error("[Cache] Blocked Redis DNS or URL parameter:", sanitizeLog(url));
         return null;
       }
-      return new StandardDriver(url);
     }
     if (config.redisHost) {
       if (!isSafeHost(config.redisHost)) {
         console.error("[Cache] Unsafe Redis host:", sanitizeLog(config.redisHost));
         return null;
       }
+      let pinnedHost = config.redisHost.trim().replace(/^\[|\]$/g, "");
       try {
-        await assertSafeHostDns(config.redisHost);
+        const resolved = await assertSafeHostDns(config.redisHost);
+        if (resolved) pinnedHost = resolved.address;
       } catch {
         console.error("[Cache] Blocked Redis host DNS:", sanitizeLog(config.redisHost));
         return null;
       }
       const options: RedisOptions = {
-        host: config.redisHost,
+        host: pinnedHost,
         port: config.redisPort || 6379,
         password: config.redisPassword,
         db: config.redisDb || 0,
-        tls: config.redisTls ? {} : undefined,
+        tls: config.redisTls ? { servername: config.redisHost.trim().replace(/^\[|\]$/g, "") } : undefined,
       };
       return new StandardDriver(options);
     }

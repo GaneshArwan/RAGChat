@@ -1,28 +1,15 @@
 import { Client } from "pg";
-import { isSafeHost } from "../config";
-import { assertReadOnlySelect, assertSafeHostDns, ConnectorDocument, ConnectorPayload, sanitizeConnectorSourceName } from "./types";
+import { assertReadOnlySelect, buildPgClientConfig, ConnectorDocument, ConnectorPayload, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchPostgresConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const connStr = input.connectionString?.trim() || process.env.POSTGRES_URL || "";
   if (!connStr) throw new Error("PostgreSQL connection string is required (UI or POSTGRES_URL env)");
 
   const parsed = new URL(connStr);
-  if (!["postgres:", "postgresql:"].includes(parsed.protocol)) {
-    throw new Error("Invalid PostgreSQL URL protocol");
-  }
-  if (input.connectionString?.trim()) {
-    if (!isSafeHost(parsed.hostname)) {
-      throw new Error("PostgreSQL host is blocked by network safety policy");
-    }
-    await assertSafeHostDns(parsed.hostname);
-  }
+  const clientConfig = await buildPgClientConfig(connStr, Boolean(input.connectionString?.trim()));
 
   const maxRows = Math.min(500, input.maxRows || 100);
-  const client = new Client({
-    connectionString: connStr,
-    connectionTimeoutMillis: 8000,
-    query_timeout: 10000,
-  });
+  const client = new Client(clientConfig);
 
   await client.connect();
   try {
