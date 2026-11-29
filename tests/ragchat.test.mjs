@@ -988,3 +988,18 @@ test("loop sweep 9 hardening: Postgres E'...' desync, extended SQL/ClickHouse fu
   await jobs.prepareStaleCleanup("t-nondest", "a.md", mockAdapter, h1.storeKey, h1.hadExisting);
   assert.equal(deletes, 1);
 });
+
+test("loop sweep 10 hardening: MySQL double-quote backslash escape desync", () => {
+  assert.throws(
+    () => connectorTypes.assertReadOnlySelect('SELECT "a\\"x" ) AS _q UNION SELECT 1, 2 FROM (SELECT 1 WHERE 1="z\\""'),
+    /Unbalanced/
+  );
+  assert.throws(
+    () => connectorTypes.assertReadOnlySelect("SELECT E'a\\'', 'b\\' ) AS _a UNION SELECT 1, 2 FROM (SELECT 1 AS c WHERE 'x'=E'd\\''"),
+    /escape string literals|Unbalanced/
+  );
+  assert.equal(
+    connectorTypes.assertReadOnlySelect('SELECT "id", \'ok\' FROM users WHERE status = \'active\''),
+    'SELECT "id", \'ok\' FROM users WHERE status = \'active\''
+  );
+});
