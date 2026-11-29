@@ -24,6 +24,8 @@ const embeddings = require("../.tmp-test/lib/embeddings.js");
 const cache = require("../.tmp-test/lib/cache.js");
 const rateLimitMod = require("../.tmp-test/lib/rate-limit.js");
 const universal = require("../.tmp-test/lib/connectors/universal.js");
+const cloud = require("../.tmp-test/lib/connectors/cloud.js");
+const nosqlSearch = require("../.tmp-test/lib/connectors/nosql-search.js");
 
 test("validation: filename safety and secret/password redaction", () => {
   assert.equal(validation.isSafeFilename("Quarterly Report (2026).pdf"), true);
@@ -497,4 +499,26 @@ test("cold-start RBAC & audit: clampWriteRoles, getProtectedFilenames, shouldRec
     else process.env.AUDIT_LOG_FILE = prevAudit;
     fs.rmSync(tmpAudit, { force: true });
   }
+});
+
+test("edge-case hardening: cross-dialect SQL, GraphQL block strings, and AWS hostname validation", async () => {
+  assert.throws(() => connectorTypes.assertReadOnlySelect("SELECT '\\\\') OR (1=1"));
+  assert.throws(() => connectorTypes.assertReadOnlySelect("SELECT '\\') OR (1=1"));
+  assert.equal(connectorTypes.assertReadOnlySelect("SELECT 'O''Brien' AS name"), "SELECT 'O''Brien' AS name");
+
+  assert.throws(() => universal.assertReadOnlyGraphql('"""\\"""\nmutation { deleteAll }\n"""'));
+  assert.equal(universal.assertReadOnlyGraphql('{ node(id: "1") { id } }'), '{ node(id: "1") { id } }');
+
+  await assert.rejects(
+    () => cloud.fetchS3Connector({ type: "s3", bucket: "evil.com#", region: "us-east-1", accessKeyId: "k", secretAccessKey: "s" }),
+    /Invalid S3 bucket name/
+  );
+  await assert.rejects(
+    () => cloud.fetchS3Connector({ type: "s3", bucket: "valid-bucket", region: "us-east-1.evil.com#", accessKeyId: "k", secretAccessKey: "s" }),
+    /Invalid AWS region format/
+  );
+  await assert.rejects(
+    () => nosqlSearch.fetchDynamoDbConnector({ type: "dynamodb", tableName: "tbl", region: "us-east-1.evil.com#", accessKeyId: "k", secretAccessKey: "s" }),
+    /Invalid AWS region format/
+  );
 });

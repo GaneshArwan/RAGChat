@@ -13,8 +13,8 @@ function stripGraphqlCommentsAndStrings(src: string): string {
     if (src.startsWith('"""', i)) {
       i += 3;
       while (i < src.length) {
-        if (src[i] === "\\") {
-          i += 2;
+        if (src.startsWith('\\"""', i)) {
+          i += 4;
           continue;
         }
         if (src.startsWith('"""', i)) {

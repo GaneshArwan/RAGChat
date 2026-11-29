@@ -236,14 +236,14 @@ export function sanitizeConnectorSourceName(raw: string): string {
 
 const FORBIDDEN_SQL_WORDS = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|copy|execute|call|do|replace|rename|attach|detach|set|load_file|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|pg_terminate_backend|pg_cancel_backend|query_to_xml|dblink|lo_import|lo_export|sleep|benchmark|pg_sleep)\b|\binto\s+(?:outfile|dumpfile)\b/i;
 
-function hasBalancedParens(sql: string): boolean {
+function hasBalancedParens(sql: string, backslashEscapes: boolean): boolean {
   let depth = 0;
   let quote: "'" | '"' | null = null;
   for (let i = 0; i < sql.length; i++) {
     const ch = sql[i];
     if (quote) {
-      if (ch === "\\") {
-        // Skip escaped character so '\\' does not unescape the following quote
+      if (backslashEscapes && ch === "\\") {
+        // Skip escaped character in MySQL-style backslash-escaping mode
         i++;
         continue;
       }
@@ -281,7 +281,7 @@ export function assertReadOnlySelect(sql: string, fallback?: string): string {
   if (FORBIDDEN_SQL_WORDS.test(raw)) {
     throw new Error("Disallowed SQL keyword detected in query");
   }
-  if (!hasBalancedParens(raw)) {
+  if (!hasBalancedParens(raw, true) || !hasBalancedParens(raw, false)) {
     throw new Error("Unbalanced parentheses or unclosed string literal in SQL query");
   }
   return raw;

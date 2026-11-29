@@ -65,6 +65,12 @@ function buildAwsHeaders(
 export async function fetchS3Connector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const bucket = input.bucket?.trim();
   const region = input.region?.trim() || process.env.AWS_REGION || "us-east-1";
+  if (bucket && !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) {
+    throw new Error("Invalid S3 bucket name");
+  }
+  if (!/^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(region)) {
+    throw new Error("Invalid AWS region format");
+  }
   const allowEnvAws = canUseServerEnvCreds(input.endpoint, process.env.S3_ENDPOINT);
   const accessKeyId = input.accessKeyId?.trim() || (allowEnvAws ? process.env.AWS_ACCESS_KEY_ID || "" : "");
   const secretAccessKey = input.secretAccessKey?.trim() || (allowEnvAws ? process.env.AWS_SECRET_ACCESS_KEY || "" : "");
