@@ -1,5 +1,6 @@
 import { Document } from "@langchain/core/documents";
 import { bm25Search } from "./rag-pipeline";
+import { readResponseJsonBounded } from "./connectors/types";
 import { sanitizeLog } from "./validation";
 
 function getWorkerBaseUrl(): string | null {
@@ -43,9 +44,12 @@ export async function bm25ViaWorkerOrLocal(
       body: JSON.stringify({ query, documents: payloadDocs, limit }),
       signal: AbortSignal.timeout(4000),
     });
-    if (!res.ok) throw new Error(`Worker HTTP ${res.status}`);
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error(`Worker HTTP ${res.status}`);
+    }
 
-    const data = (await res.json()) as { hits?: Array<{ id: string; score: number }> };
+    const data = (await readResponseJsonBounded(res, 4 * 1024 * 1024)) as { hits?: Array<{ id: string; score: number }> };
     if (!Array.isArray(data.hits)) throw new Error("Malformed worker BM25 response");
 
     const matched: Document[] = [];

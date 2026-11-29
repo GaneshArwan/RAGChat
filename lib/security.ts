@@ -19,6 +19,7 @@ export interface AuditEvent {
 
 const MAX_AUDIT_EVENTS = 500;
 const auditRingBuffer: AuditEvent[] = [];
+let auditWriteQueue: Promise<void> = Promise.resolve();
 
 /**
  * Redacts common PII patterns (emails, SSNs, payment cards, phone numbers, and API keys).
@@ -194,8 +195,12 @@ function ensureAuditHydrated(): void {
 
 export function recordAuditEvent(event: Omit<AuditEvent, "id" | "timestamp">): AuditEvent {
   ensureAuditHydrated();
+  const safeTenantId = sanitizeLog(String(event.tenantId || "unknown"))
+    .replace(/[\r\n\x00-\x1f\x7f]+/g, "_")
+    .slice(0, 64) || "unknown";
   const entry: AuditEvent = {
     ...event,
+    tenantId: safeTenantId,
     id: crypto.randomUUID(),
     timestamp: new Date().toISOString(),
   };
@@ -205,15 +210,16 @@ export function recordAuditEvent(event: Omit<AuditEvent, "id" | "timestamp">): A
     auditRingBuffer.length = MAX_AUDIT_EVENTS;
   }
 
-  const sanitizedDetails = sanitizeLog(JSON.stringify(entry.details));
+  const sanitizedDetails = sanitizeLog(JSON.stringify(entry.details)).replace(/[\r\n\x00-\x1f\x7f]+/g, " ");
   console.log(
     `[AUDIT] ${entry.timestamp} action=${entry.action} tenant=${entry.tenantId} status=${entry.status} details=${sanitizedDetails}`
   );
 
   const auditFile = process.env.AUDIT_LOG_FILE?.trim();
   if (auditFile) {
-    void import("fs/promises")
-      .then(async ({ appendFile, mkdir, stat, writeFile }) => {
+    auditWriteQueue = auditWriteQueue
+      .then(async () => {
+        const { appendFile, mkdir, stat, writeFile } = await import("fs/promises");
         await mkdir(path.dirname(auditFile), { recursive: true });
         await appendFile(auditFile, `${JSON.stringify(entry)}\n`, "utf8");
         const st = await stat(auditFile).catch(() => null);

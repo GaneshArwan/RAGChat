@@ -875,3 +875,33 @@ test("loop sweep 7 hardening: usesServerConnectorEnv and Chroma collection namin
   assert.match(c2, chromaRe);
   assert.notEqual(c1, c2);
 });
+
+test("loop sweep 8 hardening: GraphQL bare CR, connector path traversal, dblink_*, audit CRLF, sourceName trim", () => {
+  assert.throws(() => universal.assertReadOnlyGraphql("fragment F on User { id } #\r mutation { deleteUser(id: 1) { ...F } }"));
+  assert.equal(universal.assertReadOnlyGraphql("# comment\rquery { users { id } }"), "# comment\rquery { users { id } }");
+
+  assert.throws(() => connectorTypes.encodePathSegment(".."), /Invalid/);
+  assert.throws(() => connectorTypes.encodePathSegment("."), /Invalid/);
+  assert.throws(() => connectorTypes.encodePathSegments("a/../b"), /Invalid/);
+  assert.equal(connectorTypes.encodePathSegment("my-bucket"), "my-bucket");
+  assert.equal(connectorTypes.encodePathSegments("docs/readme.md"), "docs/readme.md");
+
+  assert.throws(() => connectorTypes.assertReadOnlySelect("SELECT dblink_connect('host=169.254.169.254')"));
+  assert.throws(() => connectorTypes.assertReadOnlySelect("SELECT dblink_exec('conn', 'DROP TABLE x')"));
+  assert.throws(() => connectorTypes.assertReadOnlySelect("SELECT lo_get(12345)"));
+  assert.throws(() => connectorTypes.assertReadOnlySelect("SELECT pg_reload_conf()"));
+
+  const trimmedSource = connectorTypes.sanitizeConnectorSourceName("a".repeat(119) + " rest");
+  assert.equal(trimmedSource, "a".repeat(119));
+  assert.equal(validation.isSafeFilename(trimmedSource), true);
+
+  const auditEntry = security.recordAuditEvent({
+    action: "auth_denied",
+    tenantId: "t1\n[AUDIT] forged=true",
+    roles: [],
+    actorIp: "1.2.3.4",
+    details: { reason: "bad\njwt" },
+    status: "blocked",
+  });
+  assert.doesNotMatch(auditEntry.tenantId, /[\r\n]/);
+});

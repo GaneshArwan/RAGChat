@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import Redis from "ioredis";
 import { canUseServerEnvCreds } from "../config";
-import { buildRedisClientOptions, ConnectorDocument, ConnectorPayload, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { buildRedisClientOptions, ConnectorDocument, ConnectorPayload, encodePathSegment, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export function unwrapFirestoreValue(val: any): any {
   if (!val || typeof val !== "object") return val;
@@ -54,7 +54,7 @@ export async function fetchSupabaseConnector(input: ConnectorPayload): Promise<C
   }
 
   const limit = Math.min(500, input.maxRows || 100);
-  const res = await safeFetch(`${baseUrl}/rest/v1/${encodeURIComponent(tableName)}?select=*&limit=${limit}`, {
+  const res = await safeFetch(`${baseUrl}/rest/v1/${encodePathSegment(tableName, "Supabase tableName")}?select=*&limit=${limit}`, {
     headers: {
       apikey: apiKey,
       Authorization: `Bearer ${apiKey}`,
@@ -94,7 +94,7 @@ export async function fetchElasticsearchConnector(input: ConnectorPayload): Prom
     ? { size: Math.min(100, input.maxRows || 25), query: { query_string: { query: input.sqlQuery.trim() } } }
     : { size: Math.min(100, input.maxRows || 25), query: { match_all: {} } };
 
-  const res = await safeFetch(`${baseUrl}/${encodeURIComponent(indexName)}/_search`, {
+  const res = await safeFetch(`${baseUrl}/${encodePathSegment(indexName, "Elasticsearch indexName")}/_search`, {
     method: "POST",
     headers,
     body: JSON.stringify(bodyPayload),
@@ -122,7 +122,7 @@ export async function fetchFirestoreConnector(input: ConnectorPayload): Promise<
 
   const pageSize = Math.min(200, input.maxRows || 50);
   const res = await safeFetch(
-    `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/${encodeURIComponent(collection)}?pageSize=${pageSize}`,
+    `https://firestore.googleapis.com/v1/projects/${encodePathSegment(projectId, "Firestore projectId")}/databases/(default)/documents/${encodePathSegment(collection, "Firestore collection")}?pageSize=${pageSize}`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
   if (!res.ok) throw new Error(`Firestore REST API failed (${res.status})`);
@@ -226,7 +226,7 @@ export async function fetchAirtableConnector(input: ConnectorPayload): Promise<C
 
   const maxRecords = Math.min(100, input.maxRows || 50);
   const res = await safeFetch(
-    `https://api.airtable.com/v0/${encodeURIComponent(baseId)}/${encodeURIComponent(tableName)}?maxRecords=${maxRecords}`,
+    `https://api.airtable.com/v0/${encodePathSegment(baseId, "Airtable baseId")}/${encodePathSegment(tableName, "Airtable tableName")}?maxRecords=${maxRecords}`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
   if (!res.ok) throw new Error(`Airtable API failed (${res.status})`);

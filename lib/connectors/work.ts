@@ -1,5 +1,5 @@
 import { canUseServerEnvCreds } from "../config";
-import { ConnectorDocument, ConnectorPayload, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { ConnectorDocument, ConnectorPayload, encodePathSegment, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 function extractAdfText(node: any): string {
   if (!node) return "";
@@ -81,7 +81,7 @@ export async function fetchAsanaConnector(input: ConnectorPayload): Promise<Conn
   const headers = { Authorization: `Bearer ${token}`, Accept: "application/json" };
   const fields = "name,notes,completed,due_on,assignee.name,memberships.section.name";
   const res = await safeFetch(
-    `https://app.asana.com/api/1.0/projects/${encodeURIComponent(projectId)}/tasks?opt_fields=${fields}&limit=50`,
+    `https://app.asana.com/api/1.0/projects/${encodePathSegment(projectId, "Asana projectId")}/tasks?opt_fields=${fields}&limit=50`,
     { headers }
   );
   if (!res.ok) throw new Error(`Asana API failed (${res.status})`);

@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { canUseServerEnvCreds } from "../config";
-import { ConnectorDocument, ConnectorPayload, normalizeCleanBaseUrl, parseCsv, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { ConnectorDocument, ConnectorPayload, encodePathSegment, encodePathSegments, normalizeCleanBaseUrl, parseCsv, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 const TEXT_EXTENSIONS = /\.(txt|md|mdx|csv|json|ts|tsx|js|jsx|py|sql|yml|yaml|xml|log)$/i;
 
@@ -83,7 +83,7 @@ export async function fetchS3Connector(input: ConnectorPayload): Promise<Connect
     const parsedEndpoint = new URL(endpointBase);
     const cleanPath = parsedEndpoint.pathname.replace(/\/+$/, "");
     if (!cleanPath.endsWith(`/${bucket}`)) {
-      endpointBase = `${endpointBase}/${encodeURIComponent(bucket)}`;
+      endpointBase = `${endpointBase}/${encodePathSegment(bucket, "S3 bucket")}`;
     }
   }
 
@@ -109,7 +109,12 @@ export async function fetchS3Connector(input: ConnectorPayload): Promise<Connect
 
   const docs: ConnectorDocument[] = [];
   for (const key of keys) {
-    const encodedPath = key.split("/").map(encodeURIComponent).join("/");
+    let encodedPath: string;
+    try {
+      encodedPath = encodePathSegments(key, "S3 object key");
+    } catch {
+      continue;
+    }
     const objUrl = `${endpointBase}/${encodedPath}`;
     const objRes = await safeFetch(objUrl, {
       headers: buildAwsHeaders("GET", objUrl, region, accessKeyId, secretAccessKey),
@@ -158,13 +163,13 @@ export async function fetchGoogleDriveConnector(input: ConnectorPayload): Promis
     let text = "";
     if (f.mimeType === "application/vnd.google-apps.document") {
       const expRes = await safeFetch(
-        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}/export?mimeType=text/plain`,
+        `https://www.googleapis.com/drive/v3/files/${encodePathSegment(String(f.id || ""), "Google Drive file ID")}/export?mimeType=text/plain`,
         { headers }
       );
       if (expRes.ok) text = await readResponseTextBounded(expRes, 2 * 1024 * 1024);
     } else if (f.mimeType?.startsWith("text/") || f.mimeType === "application/json") {
       const dlRes = await safeFetch(
-        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}?alt=media`,
+        `https://www.googleapis.com/drive/v3/files/${encodePathSegment(String(f.id || ""), "Google Drive file ID")}?alt=media`,
         { headers }
       );
       if (dlRes.ok) text = await readResponseTextBounded(dlRes, 2 * 1024 * 1024);
@@ -189,9 +194,9 @@ export async function fetchSharePointConnector(input: ConnectorPayload): Promise
   const headers = { Authorization: `Bearer ${token}` };
   let listEndpoint = "https://graph.microsoft.com/v1.0/me/drive/root/children?$top=25";
   if (input.siteId?.trim()) {
-    listEndpoint = `https://graph.microsoft.com/v1.0/sites/${encodeURIComponent(input.siteId.trim())}/drive/root/children?$top=25`;
+    listEndpoint = `https://graph.microsoft.com/v1.0/sites/${encodePathSegment(input.siteId, "SharePoint site ID")}/drive/root/children?$top=25`;
   } else if (input.driveId?.trim()) {
-    listEndpoint = `https://graph.microsoft.com/v1.0/drives/${encodeURIComponent(input.driveId.trim())}/root/children?$top=25`;
+    listEndpoint = `https://graph.microsoft.com/v1.0/drives/${encodePathSegment(input.driveId, "SharePoint drive ID")}/root/children?$top=25`;
   }
 
   const res = await safeFetch(listEndpoint, { headers });

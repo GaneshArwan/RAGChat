@@ -1,4 +1,4 @@
-import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, parseCsv, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, encodePathSegment, parseCsv, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchGmailConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const token = input.apiToken?.trim() || process.env.GMAIL_ACCESS_TOKEN || process.env.GOOGLE_DRIVE_ACCESS_TOKEN || "";
@@ -18,7 +18,7 @@ export async function fetchGmailConnector(input: ConnectorPayload): Promise<Conn
 
   for (const m of messages) {
     const msgRes = await safeFetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(m.id)}?format=full`,
+      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodePathSegment(String(m.id || ""), "Gmail message id")}?format=full`,
       { headers }
     );
     if (!msgRes.ok) continue;
@@ -53,7 +53,7 @@ export async function fetchGoogleSheetsConnector(input: ConnectorPayload): Promi
   if (!token || !spreadsheetId) throw new Error("Google Sheets OAuth Token and Spreadsheet ID are required");
 
   const res = await safeFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodePathSegment(spreadsheetId, "Google Sheet ID")}/values/${encodePathSegment(range, "Sheet range")}`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
   if (!res.ok) throw new Error(`Google Sheets API failed (${res.status})`);
@@ -76,7 +76,7 @@ export async function fetchBigQueryConnector(input: ConnectorPayload): Promise<C
   if (!token || !projectId) throw new Error("BigQuery OAuth Token, GCP Project ID, and SELECT SQL are required");
 
   const res = await safeFetch(
-    `https://bigquery.googleapis.com/bigquery/v2/projects/${encodeURIComponent(projectId)}/queries`,
+    `https://bigquery.googleapis.com/bigquery/v2/projects/${encodePathSegment(projectId, "BigQuery projectId")}/queries`,
     {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -114,7 +114,7 @@ export async function fetchGcsConnector(input: ConnectorPayload): Promise<Connec
   const headers = { Authorization: `Bearer ${token}` };
   const prefix = input.prefix?.trim() ? `&prefix=${encodeURIComponent(input.prefix.trim())}` : "";
   const listRes = await safeFetch(
-    `https://storage.googleapis.com/storage/v1/b/${encodeURIComponent(bucket)}/o?maxResults=20${prefix}`,
+    `https://storage.googleapis.com/storage/v1/b/${encodePathSegment(bucket, "GCS bucket")}/o?maxResults=20${prefix}`,
     { headers }
   );
   if (!listRes.ok) throw new Error(`GCS list failed (${listRes.status})`);
@@ -127,7 +127,7 @@ export async function fetchGcsConnector(input: ConnectorPayload): Promise<Connec
   const docs: ConnectorDocument[] = [];
   for (const it of items) {
     const objRes = await safeFetch(
-      `https://storage.googleapis.com/storage/v1/b/${encodeURIComponent(bucket)}/o/${encodeURIComponent(it.name)}?alt=media`,
+      `https://storage.googleapis.com/storage/v1/b/${encodePathSegment(bucket, "GCS bucket")}/o/${encodePathSegment(String(it.name || ""), "GCS object")}?alt=media`,
       { headers }
     );
     if (!objRes.ok) continue;

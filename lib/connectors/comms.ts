@@ -1,4 +1,4 @@
-import { ConnectorDocument, ConnectorPayload, htmlToText, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { ConnectorDocument, ConnectorPayload, encodePathSegment, htmlToText, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchMsTeamsConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const token = input.apiToken?.trim() || process.env.MS_GRAPH_ACCESS_TOKEN || "";
@@ -9,7 +9,7 @@ export async function fetchMsTeamsConnector(input: ConnectorPayload): Promise<Co
   }
 
   const res = await safeFetch(
-    `https://graph.microsoft.com/v1.0/teams/${encodeURIComponent(teamId)}/channels/${encodeURIComponent(channelId)}/messages?$top=50`,
+    `https://graph.microsoft.com/v1.0/teams/${encodePathSegment(teamId, "Teams teamId")}/channels/${encodePathSegment(channelId, "Teams channelId")}/messages?$top=50`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
   if (!res.ok) throw new Error(`Microsoft Teams API failed (${res.status})`);
@@ -37,7 +37,7 @@ export async function fetchDiscordConnector(input: ConnectorPayload): Promise<Co
   if (!token || !channelId) throw new Error("Discord Bot Token and Channel ID are required");
 
   const res = await safeFetch(
-    `https://discord.com/api/v10/channels/${encodeURIComponent(channelId)}/messages?limit=100`,
+    `https://discord.com/api/v10/channels/${encodePathSegment(channelId, "Discord channelId")}/messages?limit=100`,
     { headers: { Authorization: `Bot ${token}` } }
   );
   if (!res.ok) throw new Error(`Discord API failed (${res.status})`);
@@ -63,7 +63,7 @@ export async function fetchMetaGraphConnector(input: ConnectorPayload): Promise<
   if (!token) throw new Error("Meta Graph Access Token is required");
 
   const res = await safeFetch(
-    `https://graph.facebook.com/v21.0/${encodeURIComponent(nodeId)}/posts?fields=id,message,created_time,permalink_url&limit=25`,
+    `https://graph.facebook.com/v21.0/${encodePathSegment(nodeId, "Meta nodeId")}/posts?fields=id,message,created_time,permalink_url&limit=25`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
   if (!res.ok) throw new Error(`Meta Graph API failed (${res.status})`);

@@ -22,7 +22,7 @@ function stripGraphqlCommentsAndStrings(src: string): string {
   while (i < src.length) {
     const ch = src[i];
     if (ch === "#") {
-      while (i < src.length && src[i] !== "\n") i++;
+      while (i < src.length && src[i] !== "\r" && src[i] !== "\n") i++;
       out += " ";
       continue;
     }

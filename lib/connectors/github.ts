@@ -1,4 +1,4 @@
-import { ConnectorDocument, ConnectorPayload, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { ConnectorDocument, ConnectorPayload, encodePathSegment, encodePathSegments, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 const TEXT_FILE_EXTS = /\.(md|mdx|txt|ts|tsx|js|jsx|py|go|rs|java|rb|sql|yml|yaml|json|toml|sh|env\.example)$/i;
 
@@ -7,7 +7,10 @@ export async function fetchGitHubConnector(input: ConnectorPayload): Promise<Con
   if (!repo || !/^[\w.-]+\/[\w.-]+$/.test(repo)) {
     throw new Error("GitHub repository must be in owner/repo format");
   }
+  const [owner, repoName] = repo.split("/");
+  const safeRepo = `${encodePathSegment(owner, "GitHub owner")}/${encodePathSegment(repoName, "GitHub repo")}`;
   const branch = input.branch?.trim() || "main";
+  const safeBranch = encodePathSegment(branch, "GitHub branch");
   const prefix = (input.pathPrefix || "").replace(/^\/+/, "");
   const token = input.apiToken?.trim() || process.env.GITHUB_TOKEN;
 
@@ -17,7 +20,7 @@ export async function fetchGitHubConnector(input: ConnectorPayload): Promise<Con
   };
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const treeUrl = `https://api.github.com/repos/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`;
+  const treeUrl = `https://api.github.com/repos/${safeRepo}/git/trees/${safeBranch}?recursive=1`;
   const treeRes = await safeFetch(treeUrl, { headers });
   if (!treeRes.ok) {
     throw new Error(`GitHub tree fetch failed (${treeRes.status}). Check repo/branch or token.`);
@@ -35,8 +38,13 @@ export async function fetchGitHubConnector(input: ConnectorPayload): Promise<Con
 
   const docs: ConnectorDocument[] = [];
   for (const item of candidates) {
-    const encodedPath = item.path.split("/").map(encodeURIComponent).join("/");
-    const fileUrl = `https://api.github.com/repos/${repo}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`;
+    let encodedPath: string;
+    try {
+      encodedPath = encodePathSegments(item.path, "GitHub file path");
+    } catch {
+      continue;
+    }
+    const fileUrl = `https://api.github.com/repos/${safeRepo}/contents/${encodedPath}?ref=${safeBranch}`;
     const fileRes = await safeFetch(fileUrl, { headers });
     if (!fileRes.ok) continue;
     const fileJson = await readResponseJsonBounded(fileRes, 2 * 1024 * 1024);
@@ -52,7 +60,7 @@ export async function fetchGitHubConnector(input: ConnectorPayload): Promise<Con
   }
 
   if (input.includeIssues) {
-    const issuesRes = await safeFetch(`https://api.github.com/repos/${repo}/issues?state=open&per_page=15`, { headers });
+    const issuesRes = await safeFetch(`https://api.github.com/repos/${safeRepo}/issues?state=open&per_page=15`, { headers });
     if (issuesRes.ok) {
       const issues = await readResponseJsonBounded(issuesRes, 2 * 1024 * 1024);
       if (Array.isArray(issues) && issues.length > 0) {
