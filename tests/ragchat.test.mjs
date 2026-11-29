@@ -905,3 +905,86 @@ test("loop sweep 8 hardening: GraphQL bare CR, connector path traversal, dblink_
   });
   assert.doesNotMatch(auditEntry.tenantId, /[\r\n]/);
 });
+
+test("loop sweep 9 hardening: Postgres E'...' desync, extended SQL/ClickHouse funcs, IPv4/IPv6/path SSRF, postgres:// sanitizeLog, non-destructive delta check", async () => {
+  // 1. Postgres E'...' + '...' escape-mode desync
+  assert.throws(
+    () => connectorTypes.assertReadOnlySelect("SELECT E'a\\'', 'b\\' ) AS _a UNION SELECT 1, 2 FROM (SELECT 1 AS c WHERE 'x'=E'd\\''"),
+    /escape string literals|Disallowed|Unbalanced/
+  );
+
+  // 2. Extended SQL/FS/ClickHouse/XML functions & SELECT INTO
+  const blockedQueries = [
+    "SELECT query_to_xml_and_xmlschema('SELECT pg_ls_logdir()', true, false, '')",
+    "SELECT table_to_xml('users', true, false, '')",
+    "SELECT pg_ls_logdir()",
+    "SELECT set_config('search_path', 'public', false)",
+    "SELECT current_setting('ssl_key_file')",
+    "SELECT lo_open(1234, 131072)",
+    "SELECT pg_notify('ch', 'msg')",
+    "SELECT * FROM pg_hba_file_rules()",
+    "SELECT * FROM url('http://169.254.169.254/latest/meta-data/', 'RawBLOB')",
+    "SELECT * FROM file('/etc/passwd', 'RawBLOB')",
+    "SELECT load_extension('/tmp/evil.so')",
+    "SELECT * INTO new_table FROM users",
+  ];
+  for (const q of blockedQueries) {
+    assert.throws(() => connectorTypes.assertReadOnlySelect(q), /Disallowed/, `Expected block: ${q}`);
+  }
+
+  // 3. IPv4/IPv6/path SSRF hardening
+  const prevEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = "production";
+  try {
+    assert.equal(config.isSafeHost("localhost.."), false);
+    assert.equal(config.isSafeHost("0x7f.0.0.1"), false);
+    assert.equal(config.isSafeHost("224.0.0.1"), false);
+    assert.equal(config.isSafeHost("255.255.255.255"), false);
+    assert.equal(config.isSafeHost("198.18.0.1"), false);
+    assert.equal(config.isSafeHost("[100::1]"), false);
+    assert.equal(config.isSafeHost("[2001:0000:4136:e378:8000:63bf:3fff:fdd2]"), false);
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+  }
+  assert.equal(
+    config.canUseServerEnvCreds(
+      "https://data.mongodb-api.com/app/victim/v1/..%2Fattacker",
+      "https://data.mongodb-api.com/app/victim/v1"
+    ),
+    false
+  );
+
+  // 4. postgres:// URI with ':' in password
+  assert.equal(
+    validation.sanitizeLog("Error connecting to postgres://admin:pa:ss@db.example.com:5432/prod"),
+    "Error connecting to postgres://admin:[REDACTED_PASSWORD]@db.example.com:5432/prod"
+  );
+
+  // 5. Non-destructive delta check & storeUrl keying
+  let deletes = 0;
+  const mockAdapter = {
+    provider: "qdrant",
+    async indexDocuments() {},
+    async similaritySearchWithScore() { return []; },
+    async getAllByFilenames() { return []; },
+    async listDocuments() { return []; },
+    async deleteByFilename() { deletes++; },
+    async healthCheck() { return true; },
+  };
+  const h1 = jobs.checkDeltaHash("t-nondest", "a.md", "v1", mockAdapter, {
+    storeIndex: "idx",
+    storeUrl: "https://q1.example.com",
+    allowedRoles: ["member"],
+    enablePiiRedaction: false,
+  });
+  const h2 = jobs.checkDeltaHash("t-nondest", "a.md", "v1", mockAdapter, {
+    storeIndex: "idx",
+    storeUrl: "https://q2.example.com",
+    allowedRoles: ["member"],
+    enablePiiRedaction: false,
+  });
+  assert.equal(deletes, 0);
+  assert.notEqual(h1.storeKey, h2.storeKey);
+  await jobs.prepareStaleCleanup("t-nondest", "a.md", mockAdapter, h1.storeKey, h1.hadExisting);
+  assert.equal(deletes, 1);
+});

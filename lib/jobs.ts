@@ -25,6 +25,7 @@ export interface IngestJob {
 
 export interface DeltaCheckOptions {
   storeIndex?: string;
+  storeUrl?: string;
   allowedRoles?: string[];
   enablePiiRedaction?: boolean;
 }
@@ -95,6 +96,52 @@ function makeHashKey(tenantId: string, filename: string, storeKey?: string): str
 }
 
 /**
+ * Non-destructive delta-sync check: returns whether file changed for the given store/URL/ACL/PII config.
+ */
+export function checkDeltaHash(
+  tenantId: string,
+  filename: string,
+  content: string,
+  adapter: IVectorStoreAdapter,
+  options?: DeltaCheckOptions
+): { changed: boolean; hash: string; storeKey: string; hadExisting: boolean } {
+  ensureHashesHydrated();
+  const normalizedUrl = options?.storeUrl?.trim().toLowerCase();
+  const urlSuffix = normalizedUrl
+    ? `:${crypto.createHash("sha256").update(normalizedUrl, "utf8").digest("hex").slice(0, 12)}`
+    : "";
+  const storeKey = `${adapter.provider || "default"}:${options?.storeIndex || "default"}${urlSuffix}`;
+  const key = makeHashKey(tenantId, filename, storeKey);
+  const normalizedRoles = [...(options?.allowedRoles || [])].sort();
+  const hashInput = `${content}\0${JSON.stringify(normalizedRoles)}\0${options?.enablePiiRedaction ? "1" : "0"}`;
+  const hash = computeContentHash(hashInput);
+  const existing = contentHashRegistry.get(key) ?? (!options ? contentHashRegistry.get(`${tenantId}::${filename}`) : undefined);
+
+  if (existing === hash) {
+    return { changed: false, hash, storeKey, hadExisting: true };
+  }
+  return { changed: true, hash, storeKey, hadExisting: existing !== undefined };
+}
+
+export async function prepareStaleCleanup(
+  tenantId: string,
+  filename: string,
+  adapter: IVectorStoreAdapter,
+  storeKey?: string,
+  hadExisting?: boolean,
+  clearLegacyKey: boolean = false
+): Promise<void> {
+  await adapter.deleteByFilename(filename, tenantId).catch(() => {});
+  deleteGraphByDoc(filename, tenantId);
+  if (hadExisting) {
+    const key = makeHashKey(tenantId, filename, storeKey);
+    contentHashRegistry.delete(key);
+    if (clearLegacyKey) contentHashRegistry.delete(`${tenantId}::${filename}`);
+    persistHashes();
+  }
+}
+
+/**
  * Delta-sync check: skips unchanged files (matching store, ACLs, and PII setting) and deletes stale chunks/graph triples.
  */
 export async function checkDeltaAndPrepare(
@@ -104,27 +151,12 @@ export async function checkDeltaAndPrepare(
   adapter: IVectorStoreAdapter,
   options?: DeltaCheckOptions
 ): Promise<{ changed: boolean; hash: string; storeKey: string }> {
-  ensureHashesHydrated();
-  const storeKey = `${adapter.provider || "default"}:${options?.storeIndex || "default"}`;
-  const key = makeHashKey(tenantId, filename, storeKey);
-  const normalizedRoles = [...(options?.allowedRoles || [])].sort();
-  const hashInput = `${content}\0${JSON.stringify(normalizedRoles)}\0${options?.enablePiiRedaction ? "1" : "0"}`;
-  const hash = computeContentHash(hashInput);
-  const existing = contentHashRegistry.get(key) ?? (!options ? contentHashRegistry.get(`${tenantId}::${filename}`) : undefined);
-
-  if (existing === hash) {
-    return { changed: false, hash, storeKey };
+  const delta = checkDeltaHash(tenantId, filename, content, adapter, options);
+  if (!delta.changed) {
+    return { changed: false, hash: delta.hash, storeKey: delta.storeKey };
   }
-
-  // Delete prior vector chunks and GraphRAG triples even on cold-cache miss (existing === undefined)
-  await adapter.deleteByFilename(filename, tenantId).catch(() => {});
-  deleteGraphByDoc(filename, tenantId);
-  if (existing !== undefined) {
-    contentHashRegistry.delete(key);
-    if (!options) contentHashRegistry.delete(`${tenantId}::${filename}`);
-    persistHashes();
-  }
-  return { changed: true, hash, storeKey };
+  await prepareStaleCleanup(tenantId, filename, adapter, delta.storeKey, delta.hadExisting, !options);
+  return { changed: true, hash: delta.hash, storeKey: delta.storeKey };
 }
 
 export function commitContentHashes(

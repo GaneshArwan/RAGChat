@@ -8,7 +8,7 @@ import { getClientIp, isSafeFilename, PayloadTooLargeError, readRequestTextBound
 import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
-import { checkDeltaAndPrepare, commitContentHashes, enqueueIngestJob } from "@/lib/jobs";
+import { checkDeltaHash, commitContentHashes, enqueueIngestJob, prepareStaleCleanup } from "@/lib/jobs";
 import { getProtectedFilenames, recordAuditEvent } from "@/lib/security";
 import { sanitizeConnectorSourceName } from "@/lib/connectors/types";
 
@@ -230,7 +230,8 @@ export async function POST(
       const indexedFiles: string[] = [];
       const skippedUnchanged: string[] = [];
       const skippedProtected: string[] = [];
-      const pendingHashes: Array<{ filename: string; hash: string; storeKey?: string }> = [];
+      const pendingHashes: Array<{ filename: string; hash: string; storeKey?: string; hadExisting?: boolean }> = [];
+      const MAX_CHUNKS_PER_BATCH = 2000;
       let totalRedactions = 0;
 
       for (const item of docsToSync) {
@@ -238,8 +239,9 @@ export async function POST(
           skippedProtected.push(item.filename);
           continue;
         }
-        const delta = await checkDeltaAndPrepare(tenantId, item.filename, item.content, adapter, {
+        const delta = checkDeltaHash(tenantId, item.filename, item.content, adapter, {
           storeIndex: config.vectorStoreIndex,
+          storeUrl: config.vectorStoreUrl,
           allowedRoles: roles,
           enablePiiRedaction: !!config.enablePiiRedaction,
         });
@@ -254,13 +256,19 @@ export async function POST(
         );
         totalRedactions += redactions;
         if (chunks.length > 0) {
+          if (allChunks.length + chunks.length > MAX_CHUNKS_PER_BATCH) {
+            throw new Error(`Webhook batch exceeds ${MAX_CHUNKS_PER_BATCH} chunk limit`);
+          }
           allChunks.push(...chunks);
           indexedFiles.push(item.filename);
-          pendingHashes.push({ filename: item.filename, hash: delta.hash, storeKey: delta.storeKey });
+          pendingHashes.push({ filename: item.filename, hash: delta.hash, storeKey: delta.storeKey, hadExisting: delta.hadExisting });
         }
       }
 
       if (allChunks.length > 0) {
+        for (const p of pendingHashes) {
+          await prepareStaleCleanup(tenantId, p.filename, adapter, p.storeKey, p.hadExisting);
+        }
         await adapter.indexDocuments(allChunks);
         indexGraphFromDocs(allChunks, tenantId);
         commitContentHashes(tenantId, pendingHashes);

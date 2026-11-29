@@ -421,7 +421,7 @@ export class QdrantAdapter implements IVectorStoreAdapter {
           body: JSON.stringify({
             limit: 500,
             ...(offset !== undefined ? { offset } : {}),
-            with_payload: true,
+            with_payload: ["filename", "tenantId", "allowedRoles"],
             filter: { must: [{ key: "tenantId", match: { value: tenantId } }] },
           }),
         },
@@ -641,16 +641,16 @@ export class PineconeAdapter implements IVectorStoreAdapter {
 
   private async fetchVectorsByIds(tenantId: string, ids: string[]): Promise<Record<string, any>> {
     const merged: Record<string, any> = {};
-    for (let i = 0; i < ids.length; i += 100) {
-      const batch = ids.slice(i, i + 100);
+    for (let i = 0; i < ids.length; i += 20) {
+      const batch = ids.slice(i, i + 20);
       const params = new URLSearchParams({ namespace: tenantId });
       batch.forEach(id => params.append("ids", id));
       const fetchRes = await this.fetchPinecone(`/vectors/fetch?${params.toString()}`, undefined, 15000);
       if (!fetchRes.ok) {
         await fetchRes.body?.cancel().catch(() => {});
-        continue;
+        throw new Error(`Pinecone fetch failed (${fetchRes.status})`);
       }
-      const fetchData = await readResponseJsonBounded(fetchRes, 2 * 1024 * 1024);
+      const fetchData = await readResponseJsonBounded(fetchRes, 8 * 1024 * 1024);
       Object.assign(merged, fetchData?.vectors || {});
     }
     return merged;
@@ -663,17 +663,35 @@ export class PineconeAdapter implements IVectorStoreAdapter {
     limit: number = 1000
   ): Promise<Document[]> {
     try {
-      const ids = await this.listAllVectorIds(tenantId, limit);
-      if (ids.length === 0) return [];
-      const vectors = await this.fetchVectorsByIds(tenantId, ids);
       const filenameSet = new Set(filenames);
       const docs: Document[] = [];
-      for (const vec of Object.values<any>(vectors)) {
-        const meta = vec?.metadata || {};
-        if (filenameSet.has(meta.filename) && hasDocumentAccess({ ...meta, tenantId }, tenantId, userRoles)) {
-          const { text, ...rest } = meta;
-          docs.push(new Document({ pageContent: String(text || ""), metadata: rest }));
+      let paginationToken: string | undefined;
+      for (let page = 0; page < 500 && docs.length < limit; page++) {
+        const qs = new URLSearchParams({
+          namespace: tenantId,
+          limit: "100",
+        });
+        if (paginationToken) qs.set("paginationToken", paginationToken);
+        const listRes = await this.fetchPinecone(`/vectors/list?${qs.toString()}`, undefined, 10000);
+        if (!listRes.ok) {
+          await listRes.body?.cancel().catch(() => {});
+          break;
         }
+        const listData = await readResponseJsonBounded(listRes, 2 * 1024 * 1024);
+        const pageIds: string[] = (listData?.vectors || []).map((v: any) => v.id).filter(Boolean);
+        if (pageIds.length > 0) {
+          const vectors = await this.fetchVectorsByIds(tenantId, pageIds);
+          for (const vec of Object.values<any>(vectors)) {
+            const meta = vec?.metadata || {};
+            if (filenameSet.has(meta.filename) && hasDocumentAccess({ ...meta, tenantId }, tenantId, userRoles)) {
+              const { text, ...rest } = meta;
+              docs.push(new Document({ pageContent: String(text || ""), metadata: rest }));
+              if (docs.length >= limit) break;
+            }
+          }
+        }
+        paginationToken = listData?.pagination?.next;
+        if (!paginationToken || pageIds.length === 0) break;
       }
       return docs;
     } catch (err: any) {
@@ -695,8 +713,11 @@ export class PineconeAdapter implements IVectorStoreAdapter {
         }
       }
       return Array.from(filenames);
-    } catch {
-      return [];
+    } catch (err: any) {
+      if (err?.status === 400 || err?.status === 404) {
+        return [];
+      }
+      throw err;
     }
   }
 

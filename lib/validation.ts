@@ -12,7 +12,7 @@ export function sanitizeLog(msg: string): string {
   let sanitized = bounded.replace(/(sk-[a-zA-Z0-9_-]{20,})|(AIza[a-zA-Z0-9_-]{35})/g, "[REDACTED_KEY]");
   if (sanitized.includes("@")) {
     // Redact Redis/DB passwords in connection strings: e.g. redis://:password@host or redis://user:password@host
-    sanitized = sanitized.replace(/(rediss?|mongodb(?:\+srv)?|postgresql|mysql):\/\/([^:@\s]*):([^@\s]+)@/g, "$1://$2:[REDACTED_PASSWORD]@");
+    sanitized = sanitized.replace(/(rediss?|mongodb(?:\+srv)?|postgres(?:ql)?|mysql2?):\/\/([^:@\s]*):([^@\s]+)@/g, "$1://$2:[REDACTED_PASSWORD]@");
     sanitized = sanitized.replace(/:[^:/\s@]+@/g, ":[REDACTED_PASSWORD]@");
   }
   return sanitized;

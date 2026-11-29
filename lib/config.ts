@@ -60,6 +60,7 @@ export function canUseServerEnvCreds(clientUrl?: string, envUrl?: string): boole
     const eUrl = new URL(trimmedEnv);
     if (cUrl.origin.toLowerCase() !== eUrl.origin.toLowerCase()) return false;
     if (cUrl.search || cUrl.hash || cUrl.username || cUrl.password) return false;
+    if (/(?:%2e|%2f|%5c)/i.test(cUrl.pathname)) return false;
     const ePath = eUrl.pathname.replace(/\/+$/, "");
     const cPath = cUrl.pathname.replace(/\/+$/, "");
     return !ePath || cPath === ePath || cPath.startsWith(`${ePath}/`);
@@ -69,7 +70,7 @@ export function canUseServerEnvCreds(clientUrl?: string, envUrl?: string): boole
 }
 
 export function isSafeHost(hostname: string): boolean {
-  let host = hostname.toLowerCase().trim().replace(/\.$/, "");
+  let host = hostname.toLowerCase().trim().replace(/\.+$/, "");
   if (host.startsWith("[") && host.endsWith("]")) {
     host = host.slice(1, -1);
   }
@@ -113,6 +114,9 @@ export function isSafeHost(hostname: string): boolean {
     if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 1) return false;
     // 6to4 2002::/16
     if (h[0] === 0x2002) return isSafeHost(hextetsToIpv4(h[1], h[2]));
+    // Discard 100::/64 and Teredo 2001:0000::/32
+    if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return false;
+    if (h[0] === 0x2001 && h[1] === 0x0000) return false;
     // ULA fc00::/7, Link-local fe80::/10, Site-local fec0::/10, Multicast ff00::/8, Doc 2001:db8::/32
     if ((h[0] & 0xfe00) === 0xfc00) return false;
     if ((h[0] & 0xffc0) === 0xfe80) return false;
@@ -128,10 +132,14 @@ export function isSafeHost(hostname: string): boolean {
   // Reject non-canonical numeric/hex/octal/short IPv4 representations
   if (
     /^\d+$/.test(host) ||
-    /^0x[0-9a-f]+$/i.test(host) ||
+    /(^|\.)0x[0-9a-f]+(\.|$)/i.test(host) ||
     /^\d+(?:\.\d+){1,2}$/.test(host) ||
     (/(?:\d+\.){3}\d+/.test(host) && /(^|\.)0\d/.test(host))
   ) {
+    return false;
+  }
+  const m4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (m4 && Number(m4[1]) >= 224) {
     return false;
   }
   const privatePatterns = [
@@ -140,6 +148,7 @@ export function isSafeHost(hostname: string): boolean {
     /^172\.(1[6-9]|2[0-9]|3[01])\./,
     /^192\.168\./,
     /^169\.254\./,
+    /^198\.1[89]\./,
   ];
   if (privatePatterns.some(pattern => pattern.test(host))) return false;
   return true;

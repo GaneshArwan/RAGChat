@@ -13,7 +13,7 @@ import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { clampWriteRoles, getProtectedFilenames, normalizeRoles, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { getModelProvider } from "@/lib/models";
 import { resolveAuthContext } from "@/lib/auth";
-import { checkDeltaAndPrepare, commitContentHashes } from "@/lib/jobs";
+import { checkDeltaHash, commitContentHashes, prepareStaleCleanup } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp"]);
@@ -102,7 +102,7 @@ export async function POST(req: Request) {
     const indexedFiles: string[] = [];
     const skippedFiles: string[] = [];
     const unchangedFiles: string[] = [];
-    const pendingHashes: Array<{ filename: string; hash: string; storeKey?: string }> = [];
+    const pendingHashes: Array<{ filename: string; hash: string; storeKey?: string; hadExisting?: boolean }> = [];
     let totalRedactions = 0;
 
     for (const file of files) {
@@ -175,8 +175,9 @@ export async function POST(req: Request) {
         const boundedDocs = combinedContent.length < docs.map(d => d.pageContent).join("\n").length
           ? [new Document({ pageContent: combinedContent, metadata: docs[0]?.metadata || { source: file.name } })]
           : docs;
-        const delta = await checkDeltaAndPrepare(tenantId, file.name, combinedContent, adapter, {
+        const delta = checkDeltaHash(tenantId, file.name, combinedContent, adapter, {
           storeIndex: config.vectorStoreIndex,
+          storeUrl: config.vectorStoreUrl,
           allowedRoles,
           enablePiiRedaction: !!config.enablePiiRedaction,
         });
@@ -199,7 +200,7 @@ export async function POST(req: Request) {
           }
           allDocs.push(...chunks);
           indexedFiles.push(file.name);
-          pendingHashes.push({ filename: file.name, hash: delta.hash, storeKey: delta.storeKey });
+          pendingHashes.push({ filename: file.name, hash: delta.hash, storeKey: delta.storeKey, hadExisting: delta.hadExisting });
         } else {
           skippedFiles.push(file.name);
         }
@@ -214,6 +215,9 @@ export async function POST(req: Request) {
     }
 
     if (allDocs.length > 0) {
+      for (const p of pendingHashes) {
+        await prepareStaleCleanup(tenantId, p.filename, adapter, p.storeKey, p.hadExisting);
+      }
       await adapter.indexDocuments(allDocs);
       indexGraphFromDocs(allDocs, tenantId);
       commitContentHashes(tenantId, pendingHashes);

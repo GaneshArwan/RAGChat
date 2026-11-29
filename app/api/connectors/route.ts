@@ -10,7 +10,7 @@ import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { clampWriteRoles, getProtectedFilenames, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
-import { checkDeltaAndPrepare, commitContentHashes } from "@/lib/jobs";
+import { checkDeltaHash, commitContentHashes, prepareStaleCleanup } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const MAX_CHUNKS_PER_BATCH = 2000;
@@ -73,13 +73,14 @@ export async function POST(req: Request) {
     const allChunks: Document[] = [];
     const indexedFiles: string[] = [];
     const unchangedFiles: string[] = [];
-    const pendingHashes: Array<{ filename: string; hash: string; storeKey?: string }> = [];
+    const pendingHashes: Array<{ filename: string; hash: string; storeKey?: string; hadExisting?: boolean }> = [];
     let totalRedactions = 0;
 
     for (const item of rawDocs) {
       if (protectedFiles.has(item.sourceName)) continue;
-      const delta = await checkDeltaAndPrepare(tenantId, item.sourceName, item.content, adapter, {
+      const delta = checkDeltaHash(tenantId, item.sourceName, item.content, adapter, {
         storeIndex: config.vectorStoreIndex,
+        storeUrl: config.vectorStoreUrl,
         allowedRoles: roles,
         enablePiiRedaction: !!config.enablePiiRedaction,
       });
@@ -106,7 +107,7 @@ export async function POST(req: Request) {
         }
         allChunks.push(...chunks);
         indexedFiles.push(item.sourceName);
-        pendingHashes.push({ filename: item.sourceName, hash: delta.hash, storeKey: delta.storeKey });
+        pendingHashes.push({ filename: item.sourceName, hash: delta.hash, storeKey: delta.storeKey, hadExisting: delta.hadExisting });
       }
     }
 
@@ -115,6 +116,9 @@ export async function POST(req: Request) {
     }
 
     if (allChunks.length > 0) {
+      for (const p of pendingHashes) {
+        await prepareStaleCleanup(tenantId, p.filename, adapter, p.storeKey, p.hadExisting);
+      }
       await adapter.indexDocuments(allChunks);
       indexGraphFromDocs(allChunks, tenantId);
       commitContentHashes(tenantId, pendingHashes);

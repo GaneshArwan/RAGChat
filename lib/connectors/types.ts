@@ -609,7 +609,7 @@ export function sanitizeConnectorSourceName(raw: string): string {
   return cleaned.slice(0, 120).trim() || "connector-doc";
 }
 
-const FORBIDDEN_SQL_WORDS = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|copy|execute|call|do|replace|rename|attach|detach|set|load_file|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|query_to_xml|dblink(?:_[a-z0-9_]+)?|lo_import|lo_export|lo_get|lo_put|lo_from_bytea|lo_unlink|sleep|benchmark|pg_sleep)\b|\binto\s+(?:outfile|dumpfile)\b/i;
+const FORBIDDEN_SQL_WORDS = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|copy|execute|call|do|replace|rename|attach|detach|set|set_config|current_setting|load_file|load_extension|pg_read_file|pg_read_binary_file|pg_ls_[a-z0-9_]+|pg_stat_file|pg_stat_activity|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_hba_file_rules|pg_file_settings|pg_ident_file_mappings|pg_config|pg_notify|pg_advisory_[a-z0-9_]+|pg_try_advisory_[a-z0-9_]+|pg_switch_wal|pg_backup_[a-z0-9_]+|pg_create_restore_point|(?:query|table|database|schema|cursor)_to_xml(?:[a-z0-9_]*)|xml(?:table|parse|forest|root|pi|comment|serialize)|xpath(?:_exists)?|dblink(?:_[a-z0-9_]+)?|lo_(?:import|export|get|put|from_bytea|unlink|open|creat|create|close|lseek(?:64)?|tell(?:64)?|truncate(?:64)?)|loread|lowrite|sleep|benchmark|pg_sleep|into)\b|\b(?:url|file|s3|s3cluster|remote|remoteSecure|mysql|postgresql|jdbc|odbc|hdfs|gcs|azureBlobStorage)\s*\(/i;
 
 function hasBalancedParens(sql: string, backslashEscapes: boolean): boolean {
   let depth = 0;
@@ -617,7 +617,7 @@ function hasBalancedParens(sql: string, backslashEscapes: boolean): boolean {
   for (let i = 0; i < sql.length; i++) {
     const ch = sql[i];
     if (quote) {
-      if (backslashEscapes && quote !== "`" && ch === "\\") {
+      if (backslashEscapes && quote === "'" && ch === "\\") {
         // Skip escaped character in MySQL-style backslash-escaping mode
         i++;
         continue;
@@ -652,6 +652,9 @@ export function assertReadOnlySelect(sql: string, fallback?: string): string {
   }
   if (/\$\$|\$[A-Za-z_][A-Za-z0-9_]*\$/.test(raw)) {
     throw new Error("Dollar-quoted SQL strings are prohibited in read-only queries");
+  }
+  if (/(?<![A-Za-z0-9_$])e'/i.test(raw)) {
+    throw new Error("PostgreSQL escape string literals are prohibited in read-only queries");
   }
   if (!/^(select|with)\b/i.test(raw)) {
     throw new Error("Only read-only SELECT or WITH queries are permitted");
