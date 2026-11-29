@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { rateLimit } from "@/lib/rate-limit";
 import { getClientIp } from "@/lib/validation";
 import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
+import { resolveAuthContext } from "@/lib/auth";
+import { recordAuditEvent } from "@/lib/security";
 
 /**
  * HEALTH CHECK API
@@ -18,6 +20,20 @@ export async function GET(req: Request) {
   const defaultProvider = resolveDefaultVectorStoreProvider();
   const vectorStoreProvider = (searchParams.get("vectorStoreProvider") || defaultProvider) as "chroma" | "qdrant" | "pinecone";
   const vectorStoreUrl = searchParams.get("vectorStoreUrl") || undefined;
+  if (vectorStoreUrl && process.env.RAGCHAT_JWT_SECRET) {
+    const auth = resolveAuthContext(req);
+    if (!auth) {
+      recordAuditEvent({
+        action: "auth_denied",
+        tenantId: "unknown",
+        roles: [],
+        actorIp: ip,
+        details: { endpoint: "/api/health", reason: "unauthenticated_vector_url" },
+        status: "blocked",
+      });
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+  }
   const vectorStoreApiKey = req.headers.get("x-vector-store-key") || undefined;
   const vectorStoreIndex = searchParams.get("vectorStoreIndex") || undefined;
 

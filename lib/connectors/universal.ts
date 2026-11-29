@@ -1,4 +1,20 @@
-import { ConnectorDocument, ConnectorPayload, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { ConnectorDocument, ConnectorPayload, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+
+const FORBIDDEN_CUSTOM_HEADERS = new Set([
+  "host",
+  "content-length",
+  "transfer-encoding",
+  "connection",
+  "cookie",
+]);
+
+function validateAuthHeaderName(name?: string): string {
+  const headerName = (name || "Authorization").trim();
+  if (!/^[A-Za-z0-9-]{1,64}$/.test(headerName) || FORBIDDEN_CUSTOM_HEADERS.has(headerName.toLowerCase())) {
+    throw new Error("Invalid custom auth header name");
+  }
+  return headerName;
+}
 
 function stripGraphqlCommentsAndStrings(src: string): string {
   let out = "";
@@ -72,7 +88,7 @@ export async function fetchGraphqlConnector(input: ConnectorPayload): Promise<Co
     Accept: "application/json",
   };
   if (input.apiToken?.trim()) {
-    const headerName = input.authHeaderName?.trim() || "Authorization";
+    const headerName = validateAuthHeaderName(input.authHeaderName);
     headers[headerName] = headerName.toLowerCase() === "authorization"
       ? `Bearer ${input.apiToken.trim()}`
       : input.apiToken.trim();
@@ -102,7 +118,7 @@ export async function fetchRestApiConnector(input: ConnectorPayload): Promise<Co
 
   const headers: Record<string, string> = { Accept: "application/json, text/plain" };
   if (input.apiToken?.trim()) {
-    const headerName = input.authHeaderName?.trim() || "Authorization";
+    const headerName = validateAuthHeaderName(input.authHeaderName);
     headers[headerName] = headerName.toLowerCase() === "authorization"
       ? `Bearer ${input.apiToken.trim()}`
       : input.apiToken.trim();
@@ -110,7 +126,7 @@ export async function fetchRestApiConnector(input: ConnectorPayload): Promise<Co
 
   const res = await safeFetch(endpoint, { method: "GET", headers });
   if (!res.ok) throw new Error(`REST API failed (${res.status})`);
-  const raw = await res.text();
+  const raw = await readResponseTextBounded(res, 2 * 1024 * 1024);
   let formatted = raw;
   try {
     const parsed = JSON.parse(raw);

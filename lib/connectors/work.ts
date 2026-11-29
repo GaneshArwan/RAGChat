@@ -110,11 +110,14 @@ export async function fetchLinearConnector(input: ConnectorPayload): Promise<Con
   const token = input.apiToken?.trim() || process.env.LINEAR_API_KEY || "";
   if (!token) throw new Error("Linear API Key is required");
 
-  const filterClause = input.teamId?.trim()
-    ? `(first: 30, filter: { team: { key: { eq: "${input.teamId.trim().replace(/"/g, "")}" } } })`
-    : "(first: 30)";
+  const teamKey = input.teamId?.trim();
+  if (teamKey && !/^[a-zA-Z0-9_-]{1,64}$/.test(teamKey)) {
+    throw new Error("Invalid Linear team key format");
+  }
 
-  const query = `query { issues${filterClause} { nodes { identifier title description priorityLabel state { name } assignee { name } url comments(last: 5) { nodes { body user { name } } } } } }`;
+  const query = teamKey
+    ? `query ($teamKey: String!) { issues(first: 30, filter: { team: { key: { eq: $teamKey } } }) { nodes { identifier title description priorityLabel state { name } assignee { name } url comments(last: 5) { nodes { body user { name } } } } } }`
+    : `query { issues(first: 30) { nodes { identifier title description priorityLabel state { name } assignee { name } url comments(last: 5) { nodes { body user { name } } } } } }`;
 
   const res = await safeFetch("https://api.linear.app/graphql", {
     method: "POST",
@@ -122,7 +125,7 @@ export async function fetchLinearConnector(input: ConnectorPayload): Promise<Con
       Authorization: token,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ query }),
+    body: JSON.stringify(teamKey ? { query, variables: { teamKey } } : { query }),
   });
   if (!res.ok) throw new Error(`Linear API failed (${res.status})`);
 

@@ -1,4 +1,4 @@
-import { ConnectorDocument, ConnectorPayload, htmlToText, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { ConnectorDocument, ConnectorPayload, htmlToText, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 function extractLinksFromSitemap(xml: string, maxPages: number): string[] {
   const urls: string[] = [];
@@ -41,7 +41,7 @@ export async function fetchWebConnector(input: ConnectorPayload): Promise<Connec
   }
 
   const contentType = initialRes.headers.get("content-type") || "";
-  const body = await initialRes.text();
+  const body = await readResponseTextBounded(initialRes, 2 * 1024 * 1024);
 
   const targets: string[] =
     contentType.includes("xml") || startUrl.endsWith(".xml")
@@ -58,7 +58,9 @@ export async function fetchWebConnector(input: ConnectorPayload): Promise<Connec
         : await safeFetch(target, { headers: { "User-Agent": "RAGChat-Enterprise-Crawler/1.0" } });
 
       if (!res.ok) continue;
-      const html = await res.text();
+      const html = res instanceof Response
+        ? await readResponseTextBounded(res, 2 * 1024 * 1024)
+        : await res.text();
       const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
       const title = titleMatch ? titleMatch[1].trim() : target;
       const text = htmlToText(html);

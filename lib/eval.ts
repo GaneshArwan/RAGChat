@@ -75,7 +75,7 @@ export async function evaluateRagCases(params: {
   userRoles: string[];
 }): Promise<EvalSummary> {
   const { cases, config, filenames, tenantId, userRoles } = params;
-  const adapter = getVectorStoreAdapter(config);
+  const adapter = getVectorStoreAdapter({ ...config, tenantId });
   const model = getModelProvider(config);
   const rerankKey = config.rerankKeySource === "custom"
     ? (config.rerankApiKey || "")

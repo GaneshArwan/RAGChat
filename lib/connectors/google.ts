@@ -1,4 +1,4 @@
-import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, parseCsv, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, parseCsv, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchGmailConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const token = input.apiToken?.trim() || process.env.GMAIL_ACCESS_TOKEN || process.env.GOOGLE_DRIVE_ACCESS_TOKEN || "";
@@ -131,7 +131,7 @@ export async function fetchGcsConnector(input: ConnectorPayload): Promise<Connec
       { headers }
     );
     if (!objRes.ok) continue;
-    const raw = await objRes.text();
+    const raw = await readResponseTextBounded(objRes, 2 * 1024 * 1024);
     const content = it.name.toLowerCase().endsWith(".csv") ? parseCsv(raw) : raw;
     if (!content.trim()) continue;
     docs.push({

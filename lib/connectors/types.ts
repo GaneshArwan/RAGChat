@@ -121,7 +121,40 @@ async function assertSafeTargetUrl(targetUrl: string): Promise<void> {
     throw new Error("Blocked unsafe or private network URL");
   }
   const parsed = new URL(targetUrl);
+  if (!["http:", "https:"].includes(parsed.protocol)) {
+    throw new Error("Only HTTP/HTTPS targets are permitted");
+  }
   await assertSafeHostDns(parsed.hostname);
+}
+
+export async function readResponseTextBounded(
+  res: Response,
+  maxBytes: number = 2 * 1024 * 1024
+): Promise<string> {
+  if (!res.body) {
+    return (await res.text()).slice(0, maxBytes);
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      const remaining = maxBytes - total;
+      if (value.byteLength > remaining) {
+        chunks.push(value.subarray(0, remaining));
+        total += remaining;
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
 }
 
 /**

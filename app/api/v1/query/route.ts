@@ -56,7 +56,7 @@ export async function POST(req: Request) {
 
     const tenantId = auth.tenantId;
     const userRoles = auth.roles;
-    const adapter = getVectorStoreAdapter(config);
+    const adapter = getVectorStoreAdapter({ ...config, tenantId });
 
     const accessibleDocs = await adapter.listDocuments(tenantId, userRoles);
     const accessibleSet = new Set(accessibleDocs);

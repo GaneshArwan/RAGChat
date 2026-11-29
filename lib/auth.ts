@@ -53,13 +53,20 @@ export function verifySessionJwt(token: string, secret: string): JwtClaims | nul
     const parts = token.split(".");
     if (parts.length !== 3) return null;
     const [header, body, sig] = parts;
+    const parsedHeader = JSON.parse(base64UrlDecode(header).toString("utf8")) as { alg?: string; typ?: string };
+    if (!parsedHeader || parsedHeader.alg !== "HS256") return null;
+
     const expected = base64UrlEncode(crypto.createHmac("sha256", secret).update(`${header}.${body}`).digest());
     const a = Buffer.from(sig);
     const b = Buffer.from(expected);
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
 
-    const claims = JSON.parse(base64UrlDecode(body).toString("utf8")) as JwtClaims;
-    if (!claims || typeof claims.exp !== "number" || claims.exp < Math.floor(Date.now() / 1000)) {
+    const claims = JSON.parse(base64UrlDecode(body).toString("utf8")) as JwtClaims & { nbf?: unknown };
+    const now = Math.floor(Date.now() / 1000);
+    if (!claims || typeof claims.exp !== "number" || claims.exp < now) {
+      return null;
+    }
+    if (claims.nbf !== undefined && (typeof claims.nbf !== "number" || claims.nbf > now)) {
       return null;
     }
     return {

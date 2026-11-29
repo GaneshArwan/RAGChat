@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { canUseServerEnvCreds } from "../config";
-import { ConnectorDocument, ConnectorPayload, parseCsv, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { ConnectorDocument, ConnectorPayload, parseCsv, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 const TEXT_EXTENSIONS = /\.(txt|md|mdx|csv|json|ts|tsx|js|jsx|py|sql|yml|yaml|xml|log)$/i;
 
@@ -97,7 +97,7 @@ export async function fetchS3Connector(input: ConnectorPayload): Promise<Connect
   });
   if (!listRes.ok) throw new Error(`S3 ListObjectsV2 failed (${listRes.status})`);
 
-  const xml = await listRes.text();
+  const xml = await readResponseTextBounded(listRes, 2 * 1024 * 1024);
   const keys = Array.from(xml.matchAll(/<Key>([^<]+)<\/Key>/g))
     .map(m => m[1])
     .filter(k => TEXT_EXTENSIONS.test(k))
@@ -111,7 +111,7 @@ export async function fetchS3Connector(input: ConnectorPayload): Promise<Connect
       headers: buildAwsHeaders("GET", objUrl, region, accessKeyId, secretAccessKey),
     });
     if (!objRes.ok) continue;
-    const raw = await objRes.text();
+    const raw = await readResponseTextBounded(objRes, 2 * 1024 * 1024);
     const content = key.toLowerCase().endsWith(".csv") ? parseCsv(raw) : raw;
     if (!content.trim()) continue;
 
@@ -132,8 +132,12 @@ export async function fetchGoogleDriveConnector(input: ConnectorPayload): Promis
 
   const headers = { Authorization: `Bearer ${token}` };
   const queryParts = ["trashed = false"];
-  if (input.folderId?.trim()) {
-    queryParts.push(`'${input.folderId.trim().replace(/'/g, "")}' in parents`);
+  const folderId = input.folderId?.trim();
+  if (folderId) {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(folderId)) {
+      throw new Error("Invalid Google Drive folder ID");
+    }
+    queryParts.push(`'${folderId}' in parents`);
   }
   const q = encodeURIComponent(queryParts.join(" and "));
   const listRes = await safeFetch(
@@ -153,13 +157,13 @@ export async function fetchGoogleDriveConnector(input: ConnectorPayload): Promis
         `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}/export?mimeType=text/plain`,
         { headers }
       );
-      if (expRes.ok) text = await expRes.text();
+      if (expRes.ok) text = await readResponseTextBounded(expRes, 2 * 1024 * 1024);
     } else if (f.mimeType?.startsWith("text/") || f.mimeType === "application/json") {
       const dlRes = await safeFetch(
         `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}?alt=media`,
         { headers }
       );
-      if (dlRes.ok) text = await dlRes.text();
+      if (dlRes.ok) text = await readResponseTextBounded(dlRes, 2 * 1024 * 1024);
     }
 
     if (!text.trim()) continue;
@@ -200,7 +204,7 @@ export async function fetchSharePointConnector(input: ConnectorPayload): Promise
     if (!dlUrl) continue;
     const dlRes = await safeFetch(dlUrl);
     if (!dlRes.ok) continue;
-    const text = await dlRes.text();
+    const text = await readResponseTextBounded(dlRes, 2 * 1024 * 1024);
     if (!text.trim()) continue;
 
     docs.push({

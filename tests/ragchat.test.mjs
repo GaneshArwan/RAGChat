@@ -26,6 +26,7 @@ const rateLimitMod = require("../.tmp-test/lib/rate-limit.js");
 const universal = require("../.tmp-test/lib/connectors/universal.js");
 const cloud = require("../.tmp-test/lib/connectors/cloud.js");
 const nosqlSearch = require("../.tmp-test/lib/connectors/nosql-search.js");
+const work = require("../.tmp-test/lib/connectors/work.js");
 
 test("validation: filename safety and secret/password redaction", () => {
   assert.equal(validation.isSafeFilename("Quarterly Report (2026).pdf"), true);
@@ -520,5 +521,54 @@ test("edge-case hardening: cross-dialect SQL, GraphQL block strings, and AWS hos
   await assert.rejects(
     () => nosqlSearch.fetchDynamoDbConnector({ type: "dynamodb", tableName: "tbl", region: "us-east-1.evil.com#", accessKeyId: "k", secretAccessKey: "s" }),
     /Invalid AWS region format/
+  );
+});
+
+test("final sweep hardening: JWT alg/nbf, safeFetch protocol, bounded reader, connector injection guards", async () => {
+  const cryptoMod = require("node:crypto");
+  const secret = "test-jwt-secret-123";
+  const b64 = (s) => Buffer.from(s).toString("base64").replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+
+  const fakeHdr = b64(JSON.stringify({ alg: "HS512", typ: "JWT" }));
+  const okBody = b64(JSON.stringify({ sub: "a", tenantId: "t", roles: ["member"], exp: Math.floor(Date.now() / 1000) + 60 }));
+  const validHmacForWrongAlg = b64(cryptoMod.createHmac("sha256", secret).update(`${fakeHdr}.${okBody}`).digest());
+  assert.equal(auth.verifySessionJwt(`${fakeHdr}.${okBody}.${validHmacForWrongAlg}`, secret), null);
+
+  const okHdr = b64(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const futureNbfBody = b64(JSON.stringify({ sub: "a", tenantId: "t", roles: ["member"], nbf: Math.floor(Date.now() / 1000) + 300, exp: Math.floor(Date.now() / 1000) + 600 }));
+  const nbfSig = b64(cryptoMod.createHmac("sha256", secret).update(`${okHdr}.${futureNbfBody}`).digest());
+  assert.equal(auth.verifySessionJwt(`${okHdr}.${futureNbfBody}.${nbfSig}`, secret), null);
+
+  await assert.rejects(
+    () => connectorTypes.safeFetch("redis://example.com:6379"),
+    /Only HTTP\/HTTPS/
+  );
+
+  const bigStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("A".repeat(100)));
+      controller.enqueue(new TextEncoder().encode("B".repeat(100)));
+      controller.close();
+    },
+  });
+  const bounded = await connectorTypes.readResponseTextBounded(new Response(bigStream), 120);
+  assert.equal(bounded.length, 120);
+  assert.equal(bounded, "A".repeat(100) + "B".repeat(20));
+
+  await assert.rejects(
+    () => work.fetchLinearConnector({ type: "linear", apiToken: "tok", teamId: 'ENG\\"' }),
+    /Invalid Linear team key format/
+  );
+  await assert.rejects(
+    () => cloud.fetchGoogleDriveConnector({ type: "gdrive", apiToken: "tok", folderId: "abc\\'" }),
+    /Invalid Google Drive folder ID/
+  );
+  await assert.rejects(
+    () => universal.fetchRestApiConnector({ type: "rest_api", baseUrl: "https://example.com", apiToken: "tok", authHeaderName: "Host" }),
+    /Invalid custom auth header name/
+  );
+  await assert.rejects(
+    () => universal.fetchGraphqlConnector({ type: "graphql", baseUrl: "https://example.com/graphql", sqlQuery: "{ viewer { id } }", apiToken: "tok", authHeaderName: "X-Bad\r\nHeader" }),
+    /Invalid custom auth header name/
   );
 });
