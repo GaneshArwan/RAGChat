@@ -1,5 +1,4 @@
 import { Document } from "@langchain/core/documents";
-import { validateSafeUrl } from "./config";
 import { bm25Search } from "./rag-pipeline";
 import { sanitizeLog } from "./validation";
 

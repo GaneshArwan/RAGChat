@@ -190,7 +190,7 @@ export async function POST(req: Request) {
     if (!validProto) {
       return NextResponse.json({ error: `Invalid ${dbType} URL protocol` }, { status: 400 });
     }
-    if (!isSafeHost(parsedUrl.hostname)) {
+    if (connectionString?.trim() && !isSafeHost(parsedUrl.hostname)) {
       return NextResponse.json({ error: "Database host blocked by network safety policy" }, { status: 403 });
     }
 

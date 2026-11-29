@@ -20,6 +20,7 @@ const connectorTypes = require("../.tmp-test/lib/connectors/types.js");
 const connectorRegistry = require("../.tmp-test/lib/connectors/registry.js");
 const workerClient = require("../.tmp-test/lib/worker-client.js");
 const vectorStore = require("../.tmp-test/lib/vector-store.js");
+const embeddings = require("../.tmp-test/lib/embeddings.js");
 
 test("validation: filename safety and secret/password redaction", () => {
   assert.equal(validation.isSafeFilename("Quarterly Report (2026).pdf"), true);
@@ -224,6 +225,12 @@ test("vector-store & persistence: default provider detection, PINECONE_HOST, Gra
 
     jobs.commitContentHash("persist-tenant", "beta.md", "deadbeef");
     assert.equal(fs.existsSync(path.join(tmpStateDir, "content-hashes.json")), true);
+
+    const prevEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    process.env.CHROMA_URL = "http://localhost:8000";
+    assert.equal(embeddings.getChromaUrl(), "http://localhost:8000");
+    process.env.NODE_ENV = prevEnv;
   } finally {
     for (const [k, v] of Object.entries(saved)) {
       if (v === undefined) delete process.env[k];

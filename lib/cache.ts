@@ -50,7 +50,20 @@ class StandardDriver implements IRedisClient {
 }
 
 function getRedisClient(config: AppConfig): IRedisClient | null {
-  if (config.useRedis === false) return null;
+  if (config.useRedis === false) {
+    const envRedisUrl = process.env.REDIS_URL?.trim();
+    if (envRedisUrl) {
+      try {
+        const parsed = new URL(envRedisUrl);
+        if (["redis:", "rediss:"].includes(parsed.protocol)) {
+          return new StandardDriver(envRedisUrl);
+        }
+      } catch {
+        // Ignore malformed env REDIS_URL
+      }
+    }
+    return null;
+  }
   const provider = config.redisProvider || "upstash";
   const url = config.redisUrl;
   const token = config.redisToken;

@@ -23,16 +23,16 @@ function verifyWebhookSignature(
   req: Request,
   rawBody: string,
   provider: string
-): { valid: boolean; reason?: string } {
+): { valid: boolean; status?: number; reason?: string } {
   const secret = process.env.WEBHOOK_SECRET;
   if (!secret) {
     if (process.env.NODE_ENV === "production") {
-      return { valid: false, reason: "WEBHOOK_SECRET is not configured" };
+      return { valid: false, status: 503, reason: "WEBHOOK_SECRET is not configured" };
     }
     // Check shared secret header in non-production only if caller sent one
     const provided = req.headers.get("x-webhook-secret");
     if (provided) {
-      return { valid: false, reason: "Unexpected secret header when WEBHOOK_SECRET unset" };
+      return { valid: false, status: 401, reason: "Unexpected secret header when WEBHOOK_SECRET unset" };
     }
     return { valid: true };
   }
@@ -150,7 +150,10 @@ export async function POST(
       details: { endpoint: `/api/webhooks/${provider}`, reason: authCheck.reason || "unauthorized" },
       status: "blocked",
     });
-    return NextResponse.json({ error: authCheck.reason || "Unauthorized webhook" }, { status: 401 });
+    return NextResponse.json(
+      { error: authCheck.reason || "Unauthorized webhook" },
+      { status: authCheck.status || 401 }
+    );
   }
 
   let payload: Record<string, any>;

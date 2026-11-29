@@ -3,7 +3,7 @@ import { OpenAIEmbeddings } from "@langchain/openai";
 import { OllamaEmbeddings as LocalEmbeddings } from "@langchain/ollama";
 import { Chroma } from "@langchain/community/vectorstores/chroma";
 import { ChromaClient } from "chromadb";
-import { AppConfig, validateSafeUrl } from "./config";
+import { AppConfig } from "./config";
 import { TaskType } from "@google/generative-ai";
 import { Embeddings } from "@langchain/core/embeddings";
 

@@ -114,6 +114,11 @@ export async function POST(req: Request) {
       }
     }
 
+    const auth = resolveAuthContext(req, config.tenantId, config.userRoles);
+    if (!auth) {
+      return new Response(JSON.stringify({ error: "Unauthorized: invalid or missing JWT" }), { status: 401 });
+    }
+
     // Deterministic Sort to maximize Cache Hit Rate (UCO)
     const sortedActiveFiles = [...activeFilenames].sort((a, b) => a.localeCompare(b));
 
@@ -124,11 +129,6 @@ export async function POST(req: Request) {
         execute: async ({ writer }) => {
           try {
             const lastMessage = messages[messages.length - 1];
-            const auth = resolveAuthContext(req, config.tenantId, config.userRoles);
-            if (!auth) {
-              writer.write({ type: 'error', errorText: "Unauthorized: invalid or missing JWT" });
-              return;
-            }
             const tenantId = auth.tenantId;
             const userRoles = auth.roles;
             const rawQuery = config.enablePiiRedaction ? redactPii(lastMessage.content).text : lastMessage.content;
