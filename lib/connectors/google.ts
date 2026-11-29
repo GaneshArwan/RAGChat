@@ -1,4 +1,4 @@
-import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, parseCsv, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, parseCsv, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchGmailConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const token = input.apiToken?.trim() || process.env.GMAIL_ACCESS_TOKEN || process.env.GOOGLE_DRIVE_ACCESS_TOKEN || "";
@@ -12,7 +12,7 @@ export async function fetchGmailConnector(input: ConnectorPayload): Promise<Conn
   );
   if (!listRes.ok) throw new Error(`Gmail API failed (${listRes.status})`);
 
-  const listData = await listRes.json();
+  const listData = await readResponseJsonBounded(listRes, 2 * 1024 * 1024);
   const messages = Array.isArray(listData?.messages) ? listData.messages : [];
   const docs: ConnectorDocument[] = [];
 
@@ -22,7 +22,7 @@ export async function fetchGmailConnector(input: ConnectorPayload): Promise<Conn
       { headers }
     );
     if (!msgRes.ok) continue;
-    const msg = await msgRes.json();
+    const msg = await readResponseJsonBounded(msgRes, 2 * 1024 * 1024);
     const hdrs: Array<{ name: string; value: string }> = msg?.payload?.headers || [];
     const subject = hdrs.find(h => h.name === "Subject")?.value || "(No Subject)";
     const from = hdrs.find(h => h.name === "From")?.value || "Unknown";
@@ -57,7 +57,7 @@ export async function fetchGoogleSheetsConnector(input: ConnectorPayload): Promi
     { headers: { Authorization: `Bearer ${token}` } }
   );
   if (!res.ok) throw new Error(`Google Sheets API failed (${res.status})`);
-  const data = await res.json();
+  const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const values: any[][] = Array.isArray(data?.values) ? data.values : [];
   if (values.length === 0) throw new Error("Spreadsheet range returned no rows");
 
@@ -89,7 +89,7 @@ export async function fetchBigQueryConnector(input: ConnectorPayload): Promise<C
   );
   if (!res.ok) throw new Error(`BigQuery API failed (${res.status})`);
 
-  const data = await res.json();
+  const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const fields: string[] = (data?.schema?.fields || []).map((f: any) => f.name);
   const rows: any[] = Array.isArray(data?.rows) ? data.rows : [];
   if (rows.length === 0) throw new Error("BigQuery query returned 0 rows");
@@ -119,7 +119,7 @@ export async function fetchGcsConnector(input: ConnectorPayload): Promise<Connec
   );
   if (!listRes.ok) throw new Error(`GCS list failed (${listRes.status})`);
 
-  const data = await listRes.json();
+  const data = await readResponseJsonBounded(listRes, 2 * 1024 * 1024);
   const items = (Array.isArray(data?.items) ? data.items : [])
     .filter((it: any) => /\.(txt|md|csv|json|ts|py|sql|log)$/i.test(it?.name || ""))
     .slice(0, 15);

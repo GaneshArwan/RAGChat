@@ -231,6 +231,27 @@ export async function buildRedisClientOptions(
   };
 }
 
+export function normalizeCleanBaseUrl(rawUrl: string, label: string = "Base URL"): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid ${label}`);
+  }
+  if (!["http:", "https:"].includes(parsed.protocol)) {
+    throw new Error(`${label} must use HTTP or HTTPS`);
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error(`${label} must not contain query parameters or fragments`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(`${label} must not contain embedded credentials`);
+  }
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+}
+
 async function assertSafeTargetUrl(targetUrl: string): Promise<void> {
   if (!validateSafeUrl(targetUrl)) {
     throw new Error("Blocked unsafe or private network URL");

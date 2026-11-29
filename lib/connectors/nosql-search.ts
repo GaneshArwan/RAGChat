@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import Redis from "ioredis";
 import { canUseServerEnvCreds } from "../config";
-import { buildRedisClientOptions, ConnectorDocument, ConnectorPayload, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { buildRedisClientOptions, ConnectorDocument, ConnectorPayload, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export function unwrapFirestoreValue(val: any): any {
   if (!val || typeof val !== "object") return val;
@@ -43,7 +43,7 @@ export function unwrapDynamoValue(val: any): any {
 
 export async function fetchSupabaseConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const envBase = process.env.SUPABASE_URL || "";
-  const baseUrl = (input.baseUrl?.trim() || envBase).replace(/\/+$/, "");
+  const baseUrl = normalizeCleanBaseUrl(input.baseUrl?.trim() || envBase, "Supabase URL");
   const allowEnv = canUseServerEnvCreds(input.baseUrl, envBase);
   const apiKey =
     input.apiToken?.trim() ||
@@ -62,7 +62,7 @@ export async function fetchSupabaseConnector(input: ConnectorPayload): Promise<C
     },
   });
   if (!res.ok) throw new Error(`Supabase REST failed (${res.status})`);
-  const rows = await res.json();
+  const rows = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   if (!Array.isArray(rows) || rows.length === 0) throw new Error(`No rows returned from Supabase table "${tableName}"`);
 
   const lines = rows.map((r, i) => `Row ${i + 1}: ${JSON.stringify(r)}`);
@@ -75,7 +75,7 @@ export async function fetchSupabaseConnector(input: ConnectorPayload): Promise<C
 
 export async function fetchElasticsearchConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const envBase = process.env.ELASTICSEARCH_URL || "";
-  const baseUrl = (input.baseUrl?.trim() || envBase).replace(/\/+$/, "");
+  const baseUrl = normalizeCleanBaseUrl(input.baseUrl?.trim() || envBase, "Elasticsearch URL");
   const indexName = input.indexName?.trim() || input.query?.trim() || "_all";
   const token =
     input.apiToken?.trim() ||
@@ -100,7 +100,7 @@ export async function fetchElasticsearchConnector(input: ConnectorPayload): Prom
     body: JSON.stringify(bodyPayload),
   });
   if (!res.ok) throw new Error(`Elasticsearch search failed (${res.status})`);
-  const data = await res.json();
+  const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const hits = data?.hits?.hits || [];
   if (hits.length === 0) throw new Error("Elasticsearch index returned 0 hits");
 
@@ -126,7 +126,7 @@ export async function fetchFirestoreConnector(input: ConnectorPayload): Promise<
     { headers: { Authorization: `Bearer ${token}` } }
   );
   if (!res.ok) throw new Error(`Firestore REST API failed (${res.status})`);
-  const data = await res.json();
+  const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const docs = Array.isArray(data?.documents) ? data.documents : [];
   if (docs.length === 0) throw new Error("Firestore collection returned 0 documents");
 
@@ -156,7 +156,9 @@ export async function fetchDynamoDbConnector(input: ConnectorPayload): Promise<C
   const allowEnvAws = canUseServerEnvCreds(input.endpoint, process.env.DYNAMODB_ENDPOINT);
   const accessKeyId = input.accessKeyId?.trim() || (allowEnvAws ? process.env.AWS_ACCESS_KEY_ID || "" : "");
   const secretAccessKey = input.secretAccessKey?.trim() || (allowEnvAws ? process.env.AWS_SECRET_ACCESS_KEY || "" : "");
-  const endpointBase = (input.endpoint?.trim() || `https://dynamodb.${region}.amazonaws.com`).replace(/\/+$/, "");
+  const endpointBase = input.endpoint?.trim()
+    ? normalizeCleanBaseUrl(input.endpoint, "DynamoDB Endpoint URL")
+    : `https://dynamodb.${region}.amazonaws.com`;
 
   if (!tableName || !accessKeyId || !secretAccessKey) {
     throw new Error("DynamoDB Table Name, Access Key ID, and Secret Access Key are required");
@@ -195,7 +197,7 @@ export async function fetchDynamoDbConnector(input: ConnectorPayload): Promise<C
     body,
   });
   if (!res.ok) throw new Error(`DynamoDB Scan failed (${res.status})`);
-  const data = await res.json();
+  const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const items = Array.isArray(data?.Items) ? data.Items : [];
   if (items.length === 0) throw new Error("DynamoDB table returned 0 items");
 
@@ -228,7 +230,7 @@ export async function fetchAirtableConnector(input: ConnectorPayload): Promise<C
     { headers: { Authorization: `Bearer ${token}` } }
   );
   if (!res.ok) throw new Error(`Airtable API failed (${res.status})`);
-  const data = await res.json();
+  const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const records = Array.isArray(data?.records) ? data.records : [];
   if (records.length === 0) throw new Error("Airtable table returned 0 records");
 

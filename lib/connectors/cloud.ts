@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { canUseServerEnvCreds } from "../config";
-import { ConnectorDocument, ConnectorPayload, parseCsv, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { ConnectorDocument, ConnectorPayload, normalizeCleanBaseUrl, parseCsv, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 const TEXT_EXTENSIONS = /\.(txt|md|mdx|csv|json|ts|tsx|js|jsx|py|sql|yml|yaml|xml|log)$/i;
 
@@ -75,8 +75,11 @@ export async function fetchS3Connector(input: ConnectorPayload): Promise<Connect
   const allowEnvAws = canUseServerEnvCreds(input.endpoint, process.env.S3_ENDPOINT);
   const accessKeyId = input.accessKeyId?.trim() || (allowEnvAws ? process.env.AWS_ACCESS_KEY_ID || "" : "");
   const secretAccessKey = input.secretAccessKey?.trim() || (allowEnvAws ? process.env.AWS_SECRET_ACCESS_KEY || "" : "");
-  let endpointBase = (input.endpoint?.trim() || `https://${bucket}.s3.${region}.amazonaws.com`).replace(/\/+$/, "");
-  if (input.endpoint?.trim() && bucket) {
+  const cleanEndpoint = input.endpoint?.trim()
+    ? normalizeCleanBaseUrl(input.endpoint, "S3 Endpoint URL")
+    : "";
+  let endpointBase = cleanEndpoint || `https://${bucket}.s3.${region}.amazonaws.com`;
+  if (cleanEndpoint && bucket) {
     const parsedEndpoint = new URL(endpointBase);
     const cleanPath = parsedEndpoint.pathname.replace(/\/+$/, "");
     if (!cleanPath.endsWith(`/${bucket}`)) {
@@ -147,7 +150,7 @@ export async function fetchGoogleDriveConnector(input: ConnectorPayload): Promis
   );
   if (!listRes.ok) throw new Error(`Google Drive API failed (${listRes.status})`);
 
-  const data = await listRes.json();
+  const data = await readResponseJsonBounded(listRes, 2 * 1024 * 1024);
   const files = Array.isArray(data?.files) ? data.files : [];
   const docs: ConnectorDocument[] = [];
 
@@ -194,7 +197,7 @@ export async function fetchSharePointConnector(input: ConnectorPayload): Promise
   const res = await safeFetch(listEndpoint, { headers });
   if (!res.ok) throw new Error(`Microsoft Graph API failed (${res.status})`);
 
-  const data = await res.json();
+  const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const items = (Array.isArray(data?.value) ? data.value : []).filter(
     (item: any) => item?.file && typeof item.name === "string" && TEXT_EXTENSIONS.test(item.name)
   );

@@ -9,7 +9,7 @@ import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 import { checkDeltaAndPrepare, commitContentHash, enqueueIngestJob } from "@/lib/jobs";
-import { recordAuditEvent } from "@/lib/security";
+import { getProtectedFilenames, recordAuditEvent } from "@/lib/security";
 import { sanitizeConnectorSourceName } from "@/lib/connectors/types";
 
 const ALLOWED_PROVIDERS = new Set(["github", "jira", "slack", "generic"]);
@@ -214,14 +214,21 @@ export async function POST(
 
     const config = parsedConfig.data;
     const job = enqueueIngestJob(tenantId, `webhook:${provider}`, async () => {
+      const roles = config.userRoles || ["member"];
       const adapter = getVectorStoreAdapter({ ...config, tenantId });
+      const protectedFiles = await getProtectedFilenames(adapter, tenantId, roles);
       const allChunks: Document[] = [];
       const indexedFiles: string[] = [];
       const skippedUnchanged: string[] = [];
+      const skippedProtected: string[] = [];
       const pendingHashes: Array<{ filename: string; hash: string }> = [];
       let totalRedactions = 0;
 
       for (const item of docsToSync) {
+        if (protectedFiles.has(item.filename)) {
+          skippedProtected.push(item.filename);
+          continue;
+        }
         const delta = await checkDeltaAndPrepare(tenantId, item.filename, item.content, adapter);
         if (!delta.changed) {
           skippedUnchanged.push(item.filename);
@@ -230,7 +237,7 @@ export async function POST(
         const { chunks, redactions } = await chunkDocumentsWithContext(
           [new Document({ pageContent: item.content, metadata: { pageNumber: 1, section: item.section } })],
           item.filename,
-          { tenantId, allowedRoles: config.userRoles || ["member"], enablePiiRedaction: !!config.enablePiiRedaction, sourceType: `webhook:${provider}` }
+          { tenantId, allowedRoles: roles, enablePiiRedaction: !!config.enablePiiRedaction, sourceType: `webhook:${provider}` }
         );
         totalRedactions += redactions;
         if (chunks.length > 0) {
@@ -249,14 +256,14 @@ export async function POST(
       recordAuditEvent({
         action: "ingest",
         tenantId,
-        roles: config.userRoles || ["member"],
+        roles,
         actorIp: ip,
         vectorStore: adapter.provider,
-        details: { webhookProvider: provider, files: indexedFiles.length, unchanged: skippedUnchanged.length, chunks: allChunks.length, redactions: totalRedactions },
+        details: { webhookProvider: provider, files: indexedFiles.length, unchanged: skippedUnchanged.length, skippedProtected: skippedProtected.length, chunks: allChunks.length, redactions: totalRedactions },
         status: "success",
       });
 
-      return { indexedFiles, skippedUnchanged, chunkCount: allChunks.length, redactions: totalRedactions };
+      return { indexedFiles, skippedUnchanged, skippedProtected, chunkCount: allChunks.length, redactions: totalRedactions };
     });
 
     console.log(`[Webhook:${sanitizeLog(provider)}] Queued sync job ${job.id} for tenant=${sanitizeLog(tenantId)}`);

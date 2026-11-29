@@ -687,3 +687,53 @@ test("safeFetch & undici pinned dispatcher: live round-trip, redirect, bounded r
     await new Promise((resolve) => srv.close(resolve));
   }
 });
+
+test("loop sweep 5 hardening: canUseServerEnvCreds path/query, normalizeCleanBaseUrl, server-authoritative rateLimit", async () => {
+  assert.equal(
+    config.canUseServerEnvCreds(
+      "https://data.mongodb-api.com/app/victim/endpoint/data/v1",
+      "https://data.mongodb-api.com/app/victim/endpoint/data/v1"
+    ),
+    true
+  );
+  assert.equal(
+    config.canUseServerEnvCreds(
+      "https://data.mongodb-api.com/app/victim/endpoint/data/v1/action/find",
+      "https://data.mongodb-api.com/app/victim/endpoint/data/v1"
+    ),
+    true
+  );
+  assert.equal(
+    config.canUseServerEnvCreds(
+      "https://data.mongodb-api.com/app/attacker/endpoint/data/v1",
+      "https://data.mongodb-api.com/app/victim/endpoint/data/v1"
+    ),
+    false
+  );
+  assert.equal(
+    config.canUseServerEnvCreds("https://ch.example.com?readonly=0", "https://ch.example.com"),
+    false
+  );
+  assert.equal(
+    config.canUseServerEnvCreds("https://ch.example.com#frag", "https://ch.example.com"),
+    false
+  );
+
+  assert.equal(connectorTypes.normalizeCleanBaseUrl("https://ch.example.com///", "CH"), "https://ch.example.com");
+  assert.throws(() => connectorTypes.normalizeCleanBaseUrl("https://ch.example.com?readonly=0", "CH"), /query parameters or fragments/);
+  assert.throws(() => connectorTypes.normalizeCleanBaseUrl("https://ch.example.com#frag", "CH"), /query parameters or fragments/);
+  assert.throws(() => connectorTypes.normalizeCleanBaseUrl("https://u:p@ch.example.com", "CH"), /embedded credentials/);
+  assert.throws(() => connectorTypes.normalizeCleanBaseUrl("ftp://ch.example.com", "CH"), /HTTP or HTTPS/);
+
+  const attackerIp = `bypass-test-${Date.now()}`;
+  const rogueConfig = {
+    provider: "openai",
+    modelId: "gpt-4o-mini",
+    useRedis: true,
+    redisProvider: "standard",
+    redisUrl: "redis://attacker.example:6379",
+    redisRateLimitTtl: 1,
+  };
+  assert.equal(await rateLimitMod.rateLimit(attackerIp, rogueConfig, 1, 60000, "chat"), true);
+  assert.equal(await rateLimitMod.rateLimit(attackerIp, rogueConfig, 1, 60000, "chat"), false);
+});

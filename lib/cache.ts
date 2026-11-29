@@ -2,7 +2,7 @@ import { GoogleAICacheManager } from "@google/generative-ai/server";
 import { Redis as UpstashRedis } from "@upstash/redis";
 import Redis, { RedisOptions } from "ioredis";
 import { AppConfig, canUseServerEnvCreds, validateSafeUrl, isSafeHost } from "./config";
-import { assertSafeHostDns, buildRedisClientOptions } from "./connectors/types";
+import { assertSafeHostDns, buildRedisClientOptions, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch } from "./connectors/types";
 import crypto from "crypto";
 import { sanitizeLog } from "./validation";
 
@@ -19,7 +19,32 @@ interface IRedisClient {
 
 class UpstashDriver implements IRedisClient {
   private client: UpstashRedis;
-  constructor(url: string, token: string) { this.client = new UpstashRedis({ url, token }); }
+  constructor(url: string, token: string) {
+    const baseUrl = normalizeCleanBaseUrl(url, "Upstash URL");
+    this.client = new UpstashRedis({
+      request: async <TResult>(req: { path?: string[]; body?: unknown; headers?: Record<string, string> }) => {
+        const target = req.path?.length ? `${baseUrl}/${req.path.join("/")}` : baseUrl;
+        const res = await safeFetch(
+          target,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "Content-Type": "application/json",
+              ...(req.headers || {}),
+            },
+            body: req.body !== undefined ? JSON.stringify(req.body) : undefined,
+          },
+          5000
+        );
+        const data = await readResponseJsonBounded(res, 1024 * 1024);
+        if (!res.ok) {
+          throw new Error(data?.error || `Upstash HTTP ${res.status}`);
+        }
+        return data as { result?: TResult; error?: string };
+      },
+    } as any);
+  }
   async get<T>(key: string) { return await this.client.get<T>(key); }
   async set(key: string, value: any, options?: { px: number }) { return await this.client.set(key, value, options); }
   close() {}
@@ -88,7 +113,12 @@ async function getRedisClient(config: AppConfig): Promise<IRedisClient | null> {
           return null;
         }
       }
-      return new UpstashDriver(finalUrl, finalToken);
+      try {
+        return new UpstashDriver(finalUrl, finalToken);
+      } catch {
+        console.error("[Cache] Invalid Upstash URL:", sanitizeLog(finalUrl));
+        return null;
+      }
     }
   }
 

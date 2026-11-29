@@ -1,4 +1,4 @@
-import { ConnectorDocument, ConnectorPayload, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { ConnectorDocument, ConnectorPayload, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 const TEXT_FILE_EXTS = /\.(md|mdx|txt|ts|tsx|js|jsx|py|go|rs|java|rb|sql|yml|yaml|json|toml|sh|env\.example)$/i;
 
@@ -22,7 +22,7 @@ export async function fetchGitHubConnector(input: ConnectorPayload): Promise<Con
   if (!treeRes.ok) {
     throw new Error(`GitHub tree fetch failed (${treeRes.status}). Check repo/branch or token.`);
   }
-  const treeData = await treeRes.json();
+  const treeData = await readResponseJsonBounded(treeRes, 2 * 1024 * 1024);
   const candidates = (Array.isArray(treeData?.tree) ? treeData.tree : [])
     .filter((item: any) =>
       item?.type === "blob" &&
@@ -39,7 +39,7 @@ export async function fetchGitHubConnector(input: ConnectorPayload): Promise<Con
     const fileUrl = `https://api.github.com/repos/${repo}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`;
     const fileRes = await safeFetch(fileUrl, { headers });
     if (!fileRes.ok) continue;
-    const fileJson = await fileRes.json();
+    const fileJson = await readResponseJsonBounded(fileRes, 2 * 1024 * 1024);
     if (!fileJson?.content) continue;
     const decoded = Buffer.from(fileJson.content, "base64").toString("utf-8").trim();
     if (!decoded) continue;
@@ -54,7 +54,7 @@ export async function fetchGitHubConnector(input: ConnectorPayload): Promise<Con
   if (input.includeIssues) {
     const issuesRes = await safeFetch(`https://api.github.com/repos/${repo}/issues?state=open&per_page=15`, { headers });
     if (issuesRes.ok) {
-      const issues = await issuesRes.json();
+      const issues = await readResponseJsonBounded(issuesRes, 2 * 1024 * 1024);
       if (Array.isArray(issues) && issues.length > 0) {
         const summary = issues
           .map((iss: any) => `## Issue #${iss.number}: ${iss.title}\nState: ${iss.state}\n${(iss.body || "").slice(0, 1500)}`)

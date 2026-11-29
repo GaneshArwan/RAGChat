@@ -1,5 +1,5 @@
 import { canUseServerEnvCreds } from "../config";
-import { ConnectorDocument, ConnectorPayload, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { ConnectorDocument, ConnectorPayload, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 function extractAdfText(node: any): string {
   if (!node) return "";
@@ -13,7 +13,7 @@ function extractAdfText(node: any): string {
 
 export async function fetchJiraConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const envBase = process.env.JIRA_BASE_URL || "";
-  const baseUrl = (input.baseUrl?.trim() || envBase).replace(/\/+$/, "");
+  const baseUrl = normalizeCleanBaseUrl(input.baseUrl?.trim() || envBase, "Jira Base URL");
   const allowEnv = canUseServerEnvCreds(input.baseUrl, envBase);
   const email = input.email?.trim() || (allowEnv ? process.env.JIRA_EMAIL || "" : "");
   const token = input.apiToken?.trim() || (allowEnv ? process.env.JIRA_API_TOKEN || "" : "");
@@ -42,7 +42,7 @@ export async function fetchJiraConnector(input: ConnectorPayload): Promise<Conne
   }
   if (!res.ok) throw new Error(`Jira API failed (${res.status})`);
 
-  const data = await res.json();
+  const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const issues = Array.isArray(data?.issues) ? data.issues : [];
   const docs: ConnectorDocument[] = [];
 
@@ -86,7 +86,7 @@ export async function fetchAsanaConnector(input: ConnectorPayload): Promise<Conn
   );
   if (!res.ok) throw new Error(`Asana API failed (${res.status})`);
 
-  const data = await res.json();
+  const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const tasks = Array.isArray(data?.data) ? data.data : [];
   if (tasks.length === 0) throw new Error("No tasks found in Asana project");
 
@@ -129,7 +129,7 @@ export async function fetchLinearConnector(input: ConnectorPayload): Promise<Con
   });
   if (!res.ok) throw new Error(`Linear API failed (${res.status})`);
 
-  const data = await res.json();
+  const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const nodes = data?.data?.issues?.nodes || [];
   if (nodes.length === 0) throw new Error("No Linear issues found");
 
@@ -162,7 +162,7 @@ export async function fetchSlackConnector(input: ConnectorPayload): Promise<Conn
   );
   if (!res.ok) throw new Error(`Slack API failed (${res.status})`);
 
-  const data = await res.json();
+  const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   if (!data?.ok) throw new Error(`Slack error: ${data?.error || "Unknown error"}`);
 
   const messages = Array.isArray(data?.messages) ? data.messages : [];

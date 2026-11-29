@@ -1,7 +1,7 @@
 import { Redis as UpstashRedis } from "@upstash/redis";
 import Redis, { RedisOptions } from "ioredis";
-import { AppConfig, canUseServerEnvCreds, validateSafeUrl, isSafeHost } from "./config";
-import { assertSafeHostDns, buildRedisClientOptions } from "./connectors/types";
+import { AppConfig, validateSafeUrl } from "./config";
+import { normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch } from "./connectors/types";
 import { sanitizeLog } from "./validation";
 
 /**
@@ -19,7 +19,32 @@ interface IRedisClient {
 
 class UpstashDriver implements IRedisClient {
   private client: UpstashRedis;
-  constructor(url: string, token: string) { this.client = new UpstashRedis({ url, token }); }
+  constructor(url: string, token: string) {
+    const baseUrl = normalizeCleanBaseUrl(url, "Upstash URL");
+    this.client = new UpstashRedis({
+      request: async <TResult>(req: { path?: string[]; body?: unknown; headers?: Record<string, string> }) => {
+        const target = req.path?.length ? `${baseUrl}/${req.path.join("/")}` : baseUrl;
+        const res = await safeFetch(
+          target,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "Content-Type": "application/json",
+              ...(req.headers || {}),
+            },
+            body: req.body !== undefined ? JSON.stringify(req.body) : undefined,
+          },
+          5000
+        );
+        const data = await readResponseJsonBounded(res, 1024 * 1024);
+        if (!res.ok) {
+          throw new Error(data?.error || `Upstash HTTP ${res.status}`);
+        }
+        return data as { result?: TResult; error?: string };
+      },
+    } as any);
+  }
   async get<T>(key: string) { return await this.client.get<T>(key); }
   async set(key: string, value: any, options?: { px: number }) { return await this.client.set(key, value, options); }
   async incr(key: string) { return await this.client.incr(key); }
@@ -54,107 +79,48 @@ class StandardDriver implements IRedisClient {
   close() { this.client.disconnect(); }
 }
 
-async function getRedisClient(config?: AppConfig): Promise<IRedisClient | null> {
-  if (!config || config.useRedis === false) {
-    const envRedisUrl = process.env.REDIS_URL?.trim();
-    if (envRedisUrl) {
-      try {
-        const parsed = new URL(envRedisUrl);
-        if (["redis:", "rediss:"].includes(parsed.protocol)) {
-          return new StandardDriver(envRedisUrl);
-        }
-      } catch {
-        // Ignore malformed env REDIS_URL
-      }
+async function getServerRedisClient(): Promise<IRedisClient | null> {
+  const envUpstashUrl = process.env.UPSTASH_REDIS_REST_URL?.trim();
+  const envUpstashToken = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  if (envUpstashUrl && envUpstashToken) {
+    if (!validateSafeUrl(envUpstashUrl)) {
+      console.error("[RateLimit] Invalid or unsafe Upstash URL:", sanitizeLog(envUpstashUrl));
+      return null;
     }
-    return null;
-  }
-  
-  const provider = config.redisProvider || "upstash";
-  const url = config.redisUrl;
-  const token = config.redisToken;
-
-  // 1. Upstash (REST)
-  if (provider === "upstash") {
-    const envUpstashUrl = process.env.UPSTASH_REDIS_REST_URL;
-    const finalUrl = url || envUpstashUrl;
-    const finalToken =
-      token ||
-      (canUseServerEnvCreds(url, envUpstashUrl) ? process.env.UPSTASH_REDIS_REST_TOKEN : undefined);
-    if (finalUrl && finalToken) {
-      if (!validateSafeUrl(finalUrl)) {
-        console.error("[RateLimit] Invalid or unsafe Upstash URL:", sanitizeLog(finalUrl));
-        return null;
-      }
-      if (url) {
-        try {
-          await assertSafeHostDns(new URL(finalUrl).hostname);
-        } catch {
-          console.error("[RateLimit] Blocked Upstash DNS target:", sanitizeLog(finalUrl));
-          return null;
-        }
-      }
-      return new UpstashDriver(finalUrl, finalToken);
+    try {
+      return new UpstashDriver(envUpstashUrl, envUpstashToken);
+    } catch {
+      console.error("[RateLimit] Invalid Upstash URL:", sanitizeLog(envUpstashUrl));
+      return null;
     }
   }
 
-  // 2. Standard Redis (TCP)
-  if (provider === "standard") {
-    if (url) {
-      if (!validateSafeUrl(url)) {
-        console.error("[RateLimit] Invalid or unsafe Redis connection URL:", sanitizeLog(url));
-        return null;
+  const envRedisUrl = process.env.REDIS_URL?.trim();
+  if (envRedisUrl) {
+    try {
+      const parsed = new URL(envRedisUrl);
+      if (["redis:", "rediss:"].includes(parsed.protocol)) {
+        return new StandardDriver(envRedisUrl);
       }
-      try {
-        const redisOpts = await buildRedisClientOptions(url, true);
-        return new StandardDriver(redisOpts);
-      } catch {
-        console.error("[RateLimit] Blocked Redis DNS or URL parameter:", sanitizeLog(url));
-        return null;
-      }
-    }
-
-    // Otherwise, build from individual fields
-    if (config.redisHost) {
-      if (!isSafeHost(config.redisHost)) {
-        console.error("[RateLimit] Unsafe Redis host:", sanitizeLog(config.redisHost));
-        return null;
-      }
-      let pinnedHost = config.redisHost.trim().replace(/^\[|\]$/g, "");
-      try {
-        const resolved = await assertSafeHostDns(config.redisHost);
-        if (resolved) pinnedHost = resolved.address;
-      } catch {
-        console.error("[RateLimit] Blocked Redis host DNS:", sanitizeLog(config.redisHost));
-        return null;
-      }
-      const options: RedisOptions = {
-        host: pinnedHost,
-        port: config.redisPort || 6379,
-        password: config.redisPassword,
-        db: config.redisDb || 0,
-        tls: config.redisTls ? { servername: config.redisHost.trim().replace(/^\[|\]$/g, "") } : undefined,
-      };
-      return new StandardDriver(options);
+    } catch {
+      // Ignore malformed env REDIS_URL
     }
   }
-  
+
   return null;
 }
-
-
 
 const localRateLimitMap = new Map<string, { count: number; lastReset: number }>();
 
 export async function rateLimit(
   ip: string,
-  config?: AppConfig,
+  _config?: AppConfig,
   limit: number = 20,
   windowMs: number = 60000,
   bucket: string = "global"
 ) {
-  const redis = await getRedisClient(config);
-  const effectiveTtlMs = config?.redisRateLimitTtl ? config.redisRateLimitTtl * 1000 : windowMs;
+  const redis = await getServerRedisClient();
+  const effectiveTtlMs = windowMs;
   const scopedKey = `${bucket}:${ip}`;
 
   if (redis) {

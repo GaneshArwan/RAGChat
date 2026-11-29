@@ -75,10 +75,6 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    if (config.useRedis && !await rateLimit(ip, config, 10, 60000, "upload")) {
-      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
-    }
-
     const tenantId = auth.tenantId;
     const requestedRoles = allowedRolesRaw ? normalizeRoles(allowedRolesRaw) : undefined;
     const allowedRoles = clampWriteRoles(requestedRoles, auth);

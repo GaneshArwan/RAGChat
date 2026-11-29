@@ -1,6 +1,6 @@
 import mysql from "mysql2/promise";
 import { canUseServerEnvCreds } from "../config";
-import { assertReadOnlySelect, buildMysqlClientConfig, ConnectorDocument, ConnectorPayload, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { assertReadOnlySelect, buildMysqlClientConfig, ConnectorDocument, ConnectorPayload, normalizeCleanBaseUrl, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchMysqlConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const connStr = input.connectionString?.trim() || process.env.MYSQL_URL || "";
@@ -65,14 +65,17 @@ export async function fetchMysqlConnector(input: ConnectorPayload): Promise<Conn
 
 export async function fetchClickHouseConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const envBase = process.env.CLICKHOUSE_URL || "";
-  const baseUrl = (input.baseUrl?.trim() || envBase).replace(/\/+$/, "");
+  const baseUrl = normalizeCleanBaseUrl(input.baseUrl?.trim() || envBase, "ClickHouse HTTP URL");
   const allowEnv = canUseServerEnvCreds(input.baseUrl, envBase);
   const token = input.apiToken?.trim() || (allowEnv ? process.env.CLICKHOUSE_PASSWORD || "" : "");
   const user = input.email?.trim() || (allowEnv ? process.env.CLICKHOUSE_USER || "default" : "default");
   if (!baseUrl) throw new Error("ClickHouse HTTP URL is required");
 
   const sql = assertReadOnlySelect(input.sqlQuery || "", "SELECT name, engine FROM system.tables LIMIT 25");
-  const queryUrl = `${baseUrl}/?readonly=1&query=${encodeURIComponent(`${sql} FORMAT JSONEachRow`)}`;
+  const queryUrlObj = new URL(`${baseUrl}/`);
+  queryUrlObj.searchParams.set("readonly", "1");
+  queryUrlObj.searchParams.set("query", `${sql} FORMAT JSONEachRow`);
+  const queryUrl = queryUrlObj.toString();
   const headers: Record<string, string> = {};
   if (token) {
     headers.Authorization = `Basic ${Buffer.from(`${user}:${token}`).toString("base64")}`;
@@ -93,7 +96,7 @@ export async function fetchClickHouseConnector(input: ConnectorPayload): Promise
 
 export async function fetchDatabricksConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const envBase = process.env.DATABRICKS_HOST || "";
-  const baseUrl = (input.baseUrl?.trim() || envBase).replace(/\/+$/, "");
+  const baseUrl = normalizeCleanBaseUrl(input.baseUrl?.trim() || envBase, "Databricks Host URL");
   const token = input.apiToken?.trim() || (canUseServerEnvCreds(input.baseUrl, envBase) ? process.env.DATABRICKS_TOKEN || "" : "");
   const warehouseId = input.warehouseId?.trim() || process.env.DATABRICKS_WAREHOUSE_ID || "";
   if (!baseUrl || !token || !warehouseId) {
@@ -120,7 +123,7 @@ export async function fetchDatabricksConnector(input: ConnectorPayload): Promise
   });
   if (!res.ok) throw new Error(`Databricks SQL API failed (${res.status})`);
 
-  const data = await res.json();
+  const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const cols: string[] = (data?.manifest?.schema?.columns || []).map((c: any) => c.name);
   const rows: any[][] = Array.isArray(data?.result?.data_array) ? data.result.data_array.slice(0, input.maxRows || 100) : [];
   if (rows.length === 0) throw new Error("Databricks SQL query returned 0 rows");
@@ -136,7 +139,7 @@ export async function fetchDatabricksConnector(input: ConnectorPayload): Promise
 export async function fetchTursoConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const envBase = (process.env.TURSO_DATABASE_URL || "").replace(/^libsql:\/\//i, "https://");
   const clientBase = input.baseUrl?.trim()?.replace(/^libsql:\/\//i, "https://");
-  const rawUrl = (clientBase || envBase).replace(/\/+$/, "");
+  const rawUrl = normalizeCleanBaseUrl(clientBase || envBase, "Turso / LibSQL URL");
   const token = input.apiToken?.trim() || (canUseServerEnvCreds(clientBase, envBase) ? process.env.TURSO_AUTH_TOKEN || "" : "");
   if (!rawUrl || !token) throw new Error("Turso Database URL and Auth Token are required");
 
@@ -156,7 +159,7 @@ export async function fetchTursoConnector(input: ConnectorPayload): Promise<Conn
   });
   if (!res.ok) throw new Error(`Turso HTTP API failed (${res.status})`);
 
-  const data = await res.json();
+  const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const execResult = data?.results?.[0]?.response?.result;
   const cols: string[] = (execResult?.cols || []).map((c: any) => c.name);
   const rows: any[][] = Array.isArray(execResult?.rows) ? execResult.rows.slice(0, input.maxRows || 100) : [];

@@ -1,9 +1,9 @@
 import { canUseServerEnvCreds } from "../config";
-import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, htmlToText, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, htmlToText, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchSalesforceConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const envBase = process.env.SALESFORCE_INSTANCE_URL || "";
-  const baseUrl = (input.baseUrl?.trim() || envBase).replace(/\/+$/, "");
+  const baseUrl = normalizeCleanBaseUrl(input.baseUrl?.trim() || envBase, "Salesforce Instance URL");
   const token = input.apiToken?.trim() || (canUseServerEnvCreds(input.baseUrl, envBase) ? process.env.SALESFORCE_ACCESS_TOKEN || "" : "");
   if (!baseUrl || !token) throw new Error("Salesforce Instance URL and Access Token are required");
 
@@ -13,7 +13,7 @@ export async function fetchSalesforceConnector(input: ConnectorPayload): Promise
     { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } }
   );
   if (!res.ok) throw new Error(`Salesforce SOQL failed (${res.status})`);
-  const data = await res.json();
+  const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const records = Array.isArray(data?.records) ? data.records : [];
   if (records.length === 0) throw new Error("Salesforce query returned 0 records");
 
@@ -32,7 +32,7 @@ export async function fetchSalesforceConnector(input: ConnectorPayload): Promise
 
 export async function fetchZendeskConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const envBase = process.env.ZENDESK_BASE_URL || "";
-  const baseUrl = (input.baseUrl?.trim() || envBase).replace(/\/+$/, "");
+  const baseUrl = normalizeCleanBaseUrl(input.baseUrl?.trim() || envBase, "Zendesk Base URL");
   const allowEnv = canUseServerEnvCreds(input.baseUrl, envBase);
   const email = input.email?.trim() || (allowEnv ? process.env.ZENDESK_EMAIL || "" : "");
   const token = input.apiToken?.trim() || (allowEnv ? process.env.ZENDESK_API_TOKEN || "" : "");
@@ -46,7 +46,7 @@ export async function fetchZendeskConnector(input: ConnectorPayload): Promise<Co
   const docs: ConnectorDocument[] = [];
   const artRes = await safeFetch(`${baseUrl}/api/v2/help_center/articles.json?per_page=20`, { headers });
   if (artRes.ok) {
-    const artData = await artRes.json();
+    const artData = await readResponseJsonBounded(artRes, 2 * 1024 * 1024);
     for (const art of artData?.articles || []) {
       const text = htmlToText(art.body || "");
       if (!text) continue;
@@ -60,7 +60,7 @@ export async function fetchZendeskConnector(input: ConnectorPayload): Promise<Co
 
   const tickRes = await safeFetch(`${baseUrl}/api/v2/tickets.json?per_page=20`, { headers });
   if (tickRes.ok) {
-    const tickData = await tickRes.json();
+    const tickData = await readResponseJsonBounded(tickRes, 2 * 1024 * 1024);
     for (const t of tickData?.tickets || []) {
       docs.push({
         sourceName: sanitizeConnectorSourceName(`zendesk_ticket_${t.id}.md`),
@@ -87,7 +87,7 @@ export async function fetchHubSpotConnector(input: ConnectorPayload): Promise<Co
     { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } }
   );
   if (!res.ok) throw new Error(`HubSpot API failed (${res.status})`);
-  const data = await res.json();
+  const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const items = Array.isArray(data?.results) ? data.results : [];
   if (items.length === 0) throw new Error(`No HubSpot ${target} found`);
 
@@ -104,7 +104,7 @@ export async function fetchHubSpotConnector(input: ConnectorPayload): Promise<Co
 
 export async function fetchSnowflakeConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const envBase = process.env.SNOWFLAKE_ACCOUNT_URL || "";
-  const baseUrl = (input.baseUrl?.trim() || envBase).replace(/\/+$/, "");
+  const baseUrl = normalizeCleanBaseUrl(input.baseUrl?.trim() || envBase, "Snowflake Account URL");
   const token = input.apiToken?.trim() || (canUseServerEnvCreds(input.baseUrl, envBase) ? process.env.SNOWFLAKE_TOKEN || "" : "");
   if (!baseUrl || !token) throw new Error("Snowflake Account URL and Bearer Token are required");
 
@@ -119,7 +119,7 @@ export async function fetchSnowflakeConnector(input: ConnectorPayload): Promise<
     body: JSON.stringify({ statement: sql, timeout: 15 }),
   });
   if (!res.ok) throw new Error(`Snowflake SQL API failed (${res.status})`);
-  const data = await res.json();
+  const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const cols: string[] = (data?.resultSetMetaData?.rowType || []).map((c: any) => c.name);
   const rows: any[][] = Array.isArray(data?.data) ? data.data.slice(0, input.maxRows || 100) : [];
   if (rows.length === 0) throw new Error("Snowflake query returned 0 rows");
@@ -134,7 +134,7 @@ export async function fetchSnowflakeConnector(input: ConnectorPayload): Promise<
 
 export async function fetchMongoDbConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const envBase = process.env.MONGODB_DATA_API_URL || "";
-  const endpoint = (input.baseUrl?.trim() || envBase).replace(/\/+$/, "");
+  const endpoint = normalizeCleanBaseUrl(input.baseUrl?.trim() || envBase, "MongoDB Data API URL");
   const apiKey = input.apiToken?.trim() || (canUseServerEnvCreds(input.baseUrl, envBase) ? process.env.MONGODB_DATA_API_KEY || "" : "");
   const database = input.projectId?.trim() || "test";
   const collection = input.query?.trim() || "documents";
@@ -151,7 +151,7 @@ export async function fetchMongoDbConnector(input: ConnectorPayload): Promise<Co
     }),
   });
   if (!res.ok) throw new Error(`MongoDB Data API failed (${res.status})`);
-  const data = await res.json();
+  const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const docsList = Array.isArray(data?.documents) ? data.documents : [];
   if (docsList.length === 0) throw new Error("MongoDB collection returned 0 documents");
 

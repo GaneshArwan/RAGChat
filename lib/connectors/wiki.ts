@@ -1,5 +1,5 @@
 import { canUseServerEnvCreds } from "../config";
-import { ConnectorDocument, ConnectorPayload, htmlToText, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { ConnectorDocument, ConnectorPayload, htmlToText, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 function extractNotionRichText(richText: any[]): string {
   if (!Array.isArray(richText)) return "";
@@ -39,7 +39,7 @@ export async function fetchNotionConnector(input: ConnectorPayload): Promise<Con
   if (!searchRes.ok) {
     throw new Error(`Notion search failed (${searchRes.status})`);
   }
-  const searchData = await searchRes.json();
+  const searchData = await readResponseJsonBounded(searchRes, 2 * 1024 * 1024);
   const pages = Array.isArray(searchData?.results) ? searchData.results : [];
   const docs: ConnectorDocument[] = [];
 
@@ -49,7 +49,7 @@ export async function fetchNotionConnector(input: ConnectorPayload): Promise<Con
       headers,
     });
     if (!blocksRes.ok) continue;
-    const blocksData = await blocksRes.json();
+    const blocksData = await readResponseJsonBounded(blocksRes, 2 * 1024 * 1024);
     const lines: string[] = [];
 
     for (const block of blocksData?.results || []) {
@@ -72,7 +72,7 @@ export async function fetchNotionConnector(input: ConnectorPayload): Promise<Con
 
 export async function fetchConfluenceConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const envBase = process.env.CONFLUENCE_BASE_URL || "";
-  const baseUrl = (input.baseUrl?.trim() || envBase).replace(/\/+$/, "");
+  const baseUrl = normalizeCleanBaseUrl(input.baseUrl?.trim() || envBase, "Confluence Base URL");
   const allowEnv = canUseServerEnvCreds(input.baseUrl, envBase);
   const email = input.email?.trim() || (allowEnv ? process.env.CONFLUENCE_EMAIL || "" : "");
   const token = input.apiToken?.trim() || (allowEnv ? process.env.CONFLUENCE_API_TOKEN || "" : "");
@@ -97,7 +97,7 @@ export async function fetchConfluenceConnector(input: ConnectorPayload): Promise
   if (!res.ok) {
     throw new Error(`Confluence API failed (${res.status})`);
   }
-  const data = await res.json();
+  const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const results = Array.isArray(data?.results) ? data.results : [];
   const docs: ConnectorDocument[] = [];
 

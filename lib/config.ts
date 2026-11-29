@@ -56,7 +56,13 @@ export function canUseServerEnvCreds(clientUrl?: string, envUrl?: string): boole
   const trimmedEnv = envUrl?.trim();
   if (!trimmedEnv) return false;
   try {
-    return new URL(trimmedClient).origin.toLowerCase() === new URL(trimmedEnv).origin.toLowerCase();
+    const cUrl = new URL(trimmedClient);
+    const eUrl = new URL(trimmedEnv);
+    if (cUrl.origin.toLowerCase() !== eUrl.origin.toLowerCase()) return false;
+    if (cUrl.search || cUrl.hash || cUrl.username || cUrl.password) return false;
+    const ePath = eUrl.pathname.replace(/\/+$/, "");
+    const cPath = cUrl.pathname.replace(/\/+$/, "");
+    return !ePath || cPath === ePath || cPath.startsWith(`${ePath}/`);
   } catch {
     return false;
   }
