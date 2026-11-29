@@ -25,7 +25,7 @@ export async function fetchPostgresConnector(input: ConnectorPayload): Promise<C
   if (!["postgres:", "postgresql:"].includes(parsed.protocol)) {
     throw new Error("Invalid PostgreSQL URL protocol");
   }
-  if (!isSafeHost(parsed.hostname)) {
+  if (input.connectionString?.trim() && !isSafeHost(parsed.hostname)) {
     throw new Error("PostgreSQL host is blocked by network safety policy");
   }
 

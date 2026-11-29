@@ -16,6 +16,9 @@ import { checkDeltaAndPrepare, commitContentHash } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp"]);
+const MAX_UPLOAD_FILES = 20;
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 50 * 1024 * 1024;
 
 export async function POST(req: Request) {
   try {
@@ -26,6 +29,19 @@ export async function POST(req: Request) {
 
     if (!files.length) {
       return NextResponse.json({ error: "No files provided" }, { status: 400 });
+    }
+    if (files.length > MAX_UPLOAD_FILES) {
+      return NextResponse.json({ error: `Maximum ${MAX_UPLOAD_FILES} files per upload` }, { status: 400 });
+    }
+    let totalBytes = 0;
+    for (const file of files) {
+      if (file.size > MAX_FILE_BYTES) {
+        return NextResponse.json({ error: `File "${sanitizeLog(file.name)}" exceeds 20 MB limit` }, { status: 413 });
+      }
+      totalBytes += file.size;
+      if (totalBytes > MAX_TOTAL_BYTES) {
+        return NextResponse.json({ error: "Total upload size exceeds 50 MB limit" }, { status: 413 });
+      }
     }
 
     let configJson;

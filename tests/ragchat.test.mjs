@@ -239,3 +239,46 @@ test("vector-store & persistence: default provider detection, PINECONE_HOST, Gra
     fs.rmSync(tmpStateDir, { recursive: true, force: true });
   }
 });
+
+test("dual-auth: RAGCHAT_API_KEY and RAGCHAT_JWT_SECRET work together without header collision", () => {
+  const prevApiKey = process.env.RAGCHAT_API_KEY;
+  const prevJwt = process.env.RAGCHAT_JWT_SECRET;
+  process.env.RAGCHAT_API_KEY = "api-secret-123";
+  process.env.RAGCHAT_JWT_SECRET = "jwt-secret-456";
+  try {
+    const jwt = auth.signSessionJwt(
+      { sub: "svc-user", tenantId: "tenant-x", roles: ["engineer"] },
+      process.env.RAGCHAT_JWT_SECRET,
+      60
+    );
+
+    // Pattern 1: Authorization: Bearer <API_KEY> + x-ragchat-token: <JWT>
+    const req1 = new Request("http://localhost/api/v1/query", {
+      headers: {
+        Authorization: "Bearer api-secret-123",
+        "x-ragchat-token": jwt,
+      },
+    });
+    assert.equal(security.verifyBearerToken(req1), true);
+    const ctx1 = auth.resolveAuthContext(req1, "spoof", ["admin"]);
+    assert.ok(ctx1);
+    assert.equal(ctx1.tenantId, "tenant-x");
+
+    // Pattern 2: x-api-key: <API_KEY> + Authorization: Bearer <JWT>
+    const req2 = new Request("http://localhost/api/v1/query", {
+      headers: {
+        "x-api-key": "api-secret-123",
+        Authorization: `Bearer ${jwt}`,
+      },
+    });
+    assert.equal(security.verifyBearerToken(req2), true);
+    const ctx2 = auth.resolveAuthContext(req2, "spoof", ["admin"]);
+    assert.ok(ctx2);
+    assert.equal(ctx2.tenantId, "tenant-x");
+  } finally {
+    if (prevApiKey === undefined) delete process.env.RAGCHAT_API_KEY;
+    else process.env.RAGCHAT_API_KEY = prevApiKey;
+    if (prevJwt === undefined) delete process.env.RAGCHAT_JWT_SECRET;
+    else process.env.RAGCHAT_JWT_SECRET = prevJwt;
+  }
+});

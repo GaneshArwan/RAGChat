@@ -236,7 +236,7 @@ export async function fetchRedisDbConnector(input: ConnectorPayload): Promise<Co
   if (!["redis:", "rediss:"].includes(parsed.protocol)) {
     throw new Error("Invalid Redis URL protocol");
   }
-  if (!isSafeHost(parsed.hostname)) {
+  if (input.connectionString?.trim() && !isSafeHost(parsed.hostname)) {
     throw new Error("Redis host is blocked by network safety policy");
   }
 

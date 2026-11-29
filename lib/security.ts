@@ -182,9 +182,9 @@ export function verifyBearerToken(req: Request): boolean {
 
   const authHeader = req.headers.get("authorization") || "";
   const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  if (!match) return false;
+  const provided = req.headers.get("x-api-key")?.trim() || match?.[1]?.trim();
+  if (!provided) return false;
 
-  const provided = match[1].trim();
   const a = Buffer.from(provided);
   const b = Buffer.from(expected);
   if (a.length !== b.length) return false;

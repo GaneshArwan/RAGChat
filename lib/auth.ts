@@ -87,7 +87,7 @@ export function resolveAuthContext(
   const jwtSecret = process.env.RAGCHAT_JWT_SECRET;
   const authHeader = req.headers.get("authorization") || "";
   const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
-  const token = bearerMatch?.[1]?.trim() || req.headers.get("x-ragchat-token")?.trim();
+  const token = req.headers.get("x-ragchat-token")?.trim() || bearerMatch?.[1]?.trim();
 
   if (jwtSecret) {
     if (!token) return null;

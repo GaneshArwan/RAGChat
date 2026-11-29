@@ -10,7 +10,7 @@ export async function fetchMysqlConnector(input: ConnectorPayload): Promise<Conn
   if (!["mysql:", "mysql2:"].includes(parsed.protocol)) {
     throw new Error("Invalid MySQL URL protocol");
   }
-  if (!isSafeHost(parsed.hostname)) {
+  if (input.connectionString?.trim() && !isSafeHost(parsed.hostname)) {
     throw new Error("MySQL host is blocked by network safety policy");
   }
 

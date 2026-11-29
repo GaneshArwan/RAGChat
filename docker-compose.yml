@@ -11,9 +11,9 @@ services:
       QDRANT_URL: http://qdrant:6333
       REDIS_URL: redis://redis:6379
       WORKER_URL: http://worker:8090
-      RAGCHAT_API_KEY: ${RAGCHAT_API_KEY:-change-me-api-key}
-      RAGCHAT_JWT_SECRET: ${RAGCHAT_JWT_SECRET:-change-me-jwt-secret}
-      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-change-me-webhook-secret}
+      RAGCHAT_API_KEY: ${RAGCHAT_API_KEY:-}
+      RAGCHAT_JWT_SECRET: ${RAGCHAT_JWT_SECRET:-}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
       RAGCHAT_STATE_DIR: /data/state
       AUDIT_LOG_FILE: /data/state/audit.jsonl
     volumes:
