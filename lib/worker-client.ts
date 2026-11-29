@@ -69,6 +69,7 @@ export async function isWorkerHealthy(): Promise<boolean> {
   if (!workerUrl) return false;
   try {
     const res = await fetch(`${workerUrl}/health`, { signal: AbortSignal.timeout(2000) });
+    await res.body?.cancel().catch(() => {});
     return res.ok;
   } catch {
     return false;

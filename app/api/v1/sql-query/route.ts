@@ -203,6 +203,9 @@ export async function POST(req: Request) {
       dbType === "postgres"
         ? ["postgres:", "postgresql:"].includes(parsedUrl.protocol)
         : ["mysql:", "mysql2:"].includes(parsedUrl.protocol);
+    if (!validProto) {
+      return NextResponse.json({ error: `Invalid ${dbType} URL protocol` }, { status: 400 });
+    }
     const isClientConnStr = Boolean(connectionString?.trim());
     const dbClientConfig =
       dbType === "postgres"

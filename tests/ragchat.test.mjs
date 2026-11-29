@@ -1076,3 +1076,65 @@ test("loop sweep 12 hardening: Qdrant/Pinecone URL & collection traversal guards
     false
   );
 });
+
+test("loop sweep 13 hardening: Pinecone delete body draining & whitespace JWT secret fallback", async () => {
+  const prevSecret = process.env.RAGCHAT_JWT_SECRET;
+  process.env.RAGCHAT_JWT_SECRET = "   ";
+  try {
+    const authCtx = auth.resolveAuthContext(new Request("http://localhost/api/health"), "t1", ["member"]);
+    assert.equal(authCtx?.authMode, "byok-dev");
+    assert.equal(authCtx?.tenantId, "t1");
+  } finally {
+    if (prevSecret === undefined) delete process.env.RAGCHAT_JWT_SECRET;
+    else process.env.RAGCHAT_JWT_SECRET = prevSecret;
+  }
+
+  let podMode = false;
+  let deleteCalls = 0;
+  const srv = http.createServer((req, res) => {
+    const u = req.url || "";
+    if (u.startsWith("/vectors/list")) {
+      if (podMode) {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "not supported" }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ vectors: [{ id: "v1" }] }));
+      return;
+    }
+    if (u.startsWith("/vectors/fetch")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ vectors: { v1: { metadata: { filename: "doc.pdf" } } } }));
+      return;
+    }
+    if (u.startsWith("/vectors/delete")) {
+      deleteCalls++;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ deleted: true }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const addr = srv.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+
+  try {
+    const pinecone = vectorStore.getVectorStoreAdapter({
+      provider: "openai",
+      modelId: "gpt-4o-mini",
+      vectorStoreProvider: "pinecone",
+      vectorStoreUrl: `http://127.0.0.1:${port}`,
+      vectorStoreApiKey: "test-key",
+    });
+    await pinecone.deleteByFilename("doc.pdf", "t1");
+    podMode = true;
+    await pinecone.deleteByFilename("doc.pdf", "t1");
+    assert.equal(deleteCalls, 2);
+  } finally {
+    await connectorTypes.closeSafeDispatcher();
+    await new Promise((resolve) => srv.close(resolve));
+  }
+});

@@ -26,7 +26,7 @@ export async function GET(req: Request) {
   }
   const vectorStoreProvider = (requestedProvider || defaultProvider) as "chroma" | "qdrant" | "pinecone";
   const vectorStoreUrl = searchParams.get("vectorStoreUrl") || undefined;
-  if (vectorStoreUrl && process.env.RAGCHAT_JWT_SECRET) {
+  if (vectorStoreUrl && process.env.RAGCHAT_JWT_SECRET?.trim()) {
     const auth = resolveAuthContext(req);
     if (!auth) {
       recordAuditEvent({

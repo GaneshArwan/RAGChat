@@ -119,12 +119,37 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const tenantId = auth.tenantId;
-    const adapter = getVectorStoreAdapter(validConfig || {
-      vectorStoreProvider: config?.vectorStoreProvider || resolveDefaultVectorStoreProvider(),
-      vectorStoreUrl: config?.vectorStoreUrl,
-      vectorStoreApiKey: config?.vectorStoreApiKey,
-      vectorStoreIndex: config?.vectorStoreIndex,
-    });
+    if (!validConfig && config) {
+      if (
+        config.vectorStoreProvider !== undefined &&
+        (typeof config.vectorStoreProvider !== "string" || !ALLOWED_VECTOR_PROVIDERS.has(config.vectorStoreProvider))
+      ) {
+        return NextResponse.json({ error: "Invalid vectorStoreProvider" }, { status: 400 });
+      }
+      if (config.vectorStoreUrl !== undefined && typeof config.vectorStoreUrl !== "string") {
+        return NextResponse.json({ error: "Invalid vectorStoreUrl" }, { status: 400 });
+      }
+      if (config.vectorStoreApiKey !== undefined && typeof config.vectorStoreApiKey !== "string") {
+        return NextResponse.json({ error: "Invalid vectorStoreApiKey" }, { status: 400 });
+      }
+      if (
+        config.vectorStoreIndex !== undefined &&
+        (typeof config.vectorStoreIndex !== "string" || config.vectorStoreIndex.length > 128)
+      ) {
+        return NextResponse.json({ error: "Invalid vectorStoreIndex" }, { status: 400 });
+      }
+    }
+    const adapter = getVectorStoreAdapter(
+      validConfig
+        ? { ...validConfig, tenantId }
+        : {
+            vectorStoreProvider: (config?.vectorStoreProvider || resolveDefaultVectorStoreProvider()) as "chroma" | "qdrant" | "pinecone",
+            vectorStoreUrl: config?.vectorStoreUrl,
+            vectorStoreApiKey: config?.vectorStoreApiKey,
+            vectorStoreIndex: config?.vectorStoreIndex,
+            tenantId,
+          }
+    );
     if (!auth.roles.includes("admin")) {
       const accessible = await adapter.listDocuments(tenantId, auth.roles);
       if (!accessible.includes(filename)) {

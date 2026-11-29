@@ -91,7 +91,7 @@ export function resolveAuthContext(
   clientTenantId?: string,
   clientRoles?: string[] | string
 ): AuthContext | null {
-  const jwtSecret = process.env.RAGCHAT_JWT_SECRET;
+  const jwtSecret = process.env.RAGCHAT_JWT_SECRET?.trim();
   const authHeader = req.headers.get("authorization") || "";
   const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
   const token = req.headers.get("x-ragchat-token")?.trim() || bearerMatch?.[1]?.trim();

@@ -740,8 +740,8 @@ export class PineconeAdapter implements IVectorStoreAdapter {
           },
           15000
         );
+        await filterRes.body?.cancel().catch(() => {});
         if (!filterRes.ok) {
-          await filterRes.body?.cancel().catch(() => {});
           throw new Error(`Pinecone delete failed (${filterRes.status})`);
         }
         return;
@@ -769,8 +769,8 @@ export class PineconeAdapter implements IVectorStoreAdapter {
         },
         15000
       );
+      await res.body?.cancel().catch(() => {});
       if (!res.ok) {
-        await res.body?.cancel().catch(() => {});
         throw new Error(`Pinecone delete failed (${res.status})`);
       }
     }
