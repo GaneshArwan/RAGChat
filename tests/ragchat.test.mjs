@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -621,4 +622,68 @@ test("loop sweep 2 hardening: IPv6 transition ranges, DB param stripping, SQL do
   assert.throws(() => connectorTypes.assertReadOnlySelect("SELECT $$'$$ ) AS _rag_sub UNION ALL SELECT * FROM ( SELECT $$'$$"));
   assert.throws(() => connectorTypes.assertReadOnlySelect("SELECT `'` ) AS _rag_sub UNION ALL SELECT * FROM ( SELECT `'`"));
   assert.equal(connectorTypes.assertReadOnlySelect("SELECT `id`, `name` FROM `users`"), "SELECT `id`, `name` FROM `users`");
+});
+
+test("safeFetch & undici pinned dispatcher: live round-trip, redirect, bounded read, and prod SSRF block", async () => {
+  const srv = http.createServer((req, res) => {
+    if (req.url === "/redir") {
+      res.writeHead(302, { Location: "/ok" });
+      res.end();
+      return;
+    }
+    if (req.url === "/echo-auth") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ auth: req.headers.authorization || null }));
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end("hello-from-safe-fetch-0123456789");
+  });
+
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const addr = srv.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+
+  try {
+    const res1 = await connectorTypes.safeFetch(`http://127.0.0.1:${port}/ok`);
+    assert.equal(res1.status, 200);
+    assert.equal(typeof res1.body?.getReader, "function");
+    assert.equal(await connectorTypes.readResponseTextBounded(res1, 10), "hello-from");
+
+    const res2 = await connectorTypes.safeFetch(`http://127.0.0.1:${port}/redir`);
+    assert.equal(res2.status, 200);
+    assert.equal(await connectorTypes.readResponseTextBounded(res2, 1024), "hello-from-safe-fetch-0123456789");
+
+    const res3 = await connectorTypes.safeFetch(`http://127.0.0.1:${port}/echo-auth`, {
+      headers: { Authorization: "Bearer test-token" },
+    });
+    const echo = await connectorTypes.readResponseJsonBounded(res3, 1024);
+    assert.equal(echo.auth, "Bearer test-token");
+
+    const prevEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      await assert.rejects(
+        () => connectorTypes.safeFetch(`http://127.0.0.1:${port}/ok`),
+        /Blocked unsafe/
+      );
+      await assert.rejects(
+        () => connectorTypes.safeFetch("http://169.254.169.254/latest/meta-data/"),
+        /Blocked unsafe/
+      );
+      await assert.rejects(
+        () => connectorTypes.safeFetch("http://nonexistent.invalid/"),
+        (err) => {
+          assert.ok(err instanceof Error);
+          assert.doesNotMatch(err.message, /invalid onError method/i);
+          return true;
+        }
+      );
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+    }
+  } finally {
+    await connectorTypes.closeSafeDispatcher();
+    await new Promise((resolve) => srv.close(resolve));
+  }
 });

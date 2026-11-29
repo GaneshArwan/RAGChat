@@ -242,32 +242,47 @@ async function assertSafeTargetUrl(targetUrl: string): Promise<void> {
   await assertSafeHostDns(parsed.hostname);
 }
 
-let cachedSafeDispatcher: any = null;
-async function getSafeDispatcher(): Promise<any> {
-  if (process.env.NODE_ENV !== "production") return undefined;
-  if (cachedSafeDispatcher) return cachedSafeDispatcher;
-  const { Agent } = await import("undici");
-  cachedSafeDispatcher = new Agent({
+let cachedUndici: { dispatcher: any; fetch: (...args: any[]) => Promise<any> } | null = null;
+async function getSafeUndici(): Promise<{ dispatcher: any; fetch: (...args: any[]) => Promise<any> }> {
+  if (cachedUndici) return cachedUndici;
+  const { Agent, fetch: undiciFetch } = await import("undici");
+  const dispatcher = new Agent({
     connect: {
-      lookup(hostname: string, options: any, callback: any) {
+      lookup(hostname: string, options: any, callback?: any) {
+        const cb = typeof options === "function" ? options : callback;
+        const opts = typeof options === "function" ? {} : (options ?? {});
         if (!isSafeHost(hostname)) {
-          return callback(new Error("Blocked unsafe or private network host"));
+          return cb(new Error("Blocked unsafe or private network host"));
         }
         dns.lookup(hostname, { all: true })
           .then((records) => {
             if (!records.length || records.some(r => !isSafeHost(r.address))) {
-              return callback(new Error("Blocked DNS resolution to private or internal network"));
+              return cb(new Error("Blocked DNS resolution to private or internal network"));
             }
-            if (options?.all) {
-              return callback(null, records);
+            const filtered = opts.family === 4 || opts.family === 6
+              ? records.filter(r => r.family === opts.family)
+              : records;
+            if (!filtered.length) {
+              return cb(new Error(`No DNS records matching IPv${opts.family} for host`));
             }
-            return callback(null, records[0].address, records[0].family);
+            if (opts.all) {
+              return cb(null, filtered);
+            }
+            return cb(null, filtered[0].address, filtered[0].family);
           })
-          .catch((err) => callback(err));
+          .catch((err) => cb(err));
       },
     },
   });
-  return cachedSafeDispatcher;
+  cachedUndici = { dispatcher, fetch: undiciFetch as any };
+  return cachedUndici;
+}
+
+export async function closeSafeDispatcher(): Promise<void> {
+  if (!cachedUndici) return;
+  const { dispatcher } = cachedUndici;
+  cachedUndici = null;
+  await dispatcher?.close?.();
 }
 
 export async function readResponseTextBounded(
@@ -314,20 +329,26 @@ export async function safeFetch(url: string, init?: RequestInit, timeoutMs: numb
   let currentUrl = url;
   let currentInit: RequestInit = { ...init };
   const maxRedirects = 3;
-  const dispatcher = await getSafeDispatcher();
+  const { dispatcher, fetch: undiciFetch } = await getSafeUndici();
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
     await assertSafeTargetUrl(currentUrl);
-    const res = await fetch(currentUrl, {
-      ...currentInit,
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const signal = currentInit.signal && typeof (AbortSignal as any).any === "function"
+      ? (AbortSignal as any).any([currentInit.signal, timeoutSignal])
+      : timeoutSignal;
+
+    const res = (await undiciFetch(currentUrl, {
+      ...(currentInit as any),
       redirect: "manual",
-      signal: AbortSignal.timeout(timeoutMs),
-      ...(dispatcher ? { dispatcher } : {}),
-    } as any);
+      signal,
+      dispatcher,
+    })) as unknown as Response;
 
     if ([301, 302, 303, 307, 308].includes(res.status)) {
       const location = res.headers.get("location");
       if (!location) return res;
+      await res.body?.cancel().catch(() => {});
       if (hop === maxRedirects) {
         throw new Error("Too many redirects");
       }

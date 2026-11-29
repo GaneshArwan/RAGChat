@@ -53,14 +53,14 @@ export async function fetchWebConnector(input: ConnectorPayload): Promise<Connec
 
   for (const target of uniqueTargets) {
     try {
-      const res = target === startUrl && !contentType.includes("xml")
-        ? { ok: true, text: async () => body, headers: initialRes.headers }
-        : await safeFetch(target, { headers: { "User-Agent": "RAGChat-Enterprise-Crawler/1.0" } });
-
-      if (!res.ok) continue;
-      const html = res instanceof Response
-        ? await readResponseTextBounded(res, 2 * 1024 * 1024)
-        : await res.text();
+      let html: string;
+      if (target === startUrl && !contentType.includes("xml")) {
+        html = body;
+      } else {
+        const res = await safeFetch(target, { headers: { "User-Agent": "RAGChat-Enterprise-Crawler/1.0" } });
+        if (!res.ok) continue;
+        html = await readResponseTextBounded(res, 2 * 1024 * 1024);
+      }
       const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
       const title = titleMatch ? titleMatch[1].trim() : target;
       const text = htmlToText(html);
