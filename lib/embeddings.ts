@@ -1,22 +1,10 @@
 import { GoogleGenerativeAIEmbeddings } from "@langchain/google-genai";
 import { OpenAIEmbeddings } from "@langchain/openai";
 import { OllamaEmbeddings as LocalEmbeddings } from "@langchain/ollama";
-import { Chroma } from "@langchain/community/vectorstores/chroma";
 import { ChromaClient } from "chromadb";
 import { AppConfig } from "./config";
 import { safeFetchBounded } from "./connectors/types";
 import { TaskType } from "@google/generative-ai";
-import { Embeddings } from "@langchain/core/embeddings";
-
-// Fake embeddings for deletion/management tasks that don't need actual vector math
-class NoOpEmbeddings extends Embeddings {
-  async embedDocuments(texts: string[]): Promise<number[][]> {
-    return texts.map(() => []);
-  }
-  async embedQuery(): Promise<number[]> {
-    return [];
-  }
-}
 
 export function getChromaUrl(): string {
   const url = (process.env.CHROMA_URL || "http://localhost:8000").trim();
@@ -71,65 +59,4 @@ export function getEmbeddings(config: AppConfig) {
     default:
       throw new Error(`Unsupported embedding provider: ${provider}`);
   }
-}
-
-export async function getVectorStore(config: AppConfig) {
-  const embeddings = getEmbeddings(config);
-  const url = getChromaUrl();
-
-  return await Chroma.fromExistingCollection(embeddings, {
-    collectionName: "rag-chat",
-    index: getChromaClient(url),
-  });
-}
-
-export async function indexDocuments(docs: any[], config: AppConfig) {
-  const embeddings = getEmbeddings(config);
-  const url = getChromaUrl();
-
-  return await Chroma.fromDocuments(docs, embeddings, {
-    collectionName: "rag-chat",
-    index: getChromaClient(url),
-  });
-}
-
-export async function deleteDocumentsByFile(filename: string, _config?: AppConfig) {
-  const embeddings = new NoOpEmbeddings({});
-  const url = getChromaUrl();
-
-  const vectorStore = await Chroma.fromExistingCollection(embeddings, {
-    collectionName: "rag-chat",
-    index: getChromaClient(url),
-  });
-
-  await vectorStore.delete({
-    filter: { filename: { $eq: filename } }
-  });
-}
-
-export async function listDocuments() {
-  const url = getChromaUrl();
-  const client = getChromaClient(url);
-  let collection;
-  try {
-    collection = await client.getCollection({ name: "rag-chat" });
-  } catch (err: any) {
-    const msg = `${err?.name || ""} ${err?.message || ""}`.toLowerCase();
-    if (msg.includes("notfound") || msg.includes("not found") || msg.includes("does not exist")) {
-      return [];
-    }
-    throw err;
-  }
-
-  // Get all metadata to extract unique filenames
-  const results = await collection.get({
-    include: ["metadatas" as any]
-  });
-
-  const filenames = new Set<string>();
-  results.metadatas?.forEach((meta: any) => {
-    if (meta?.filename) filenames.add(meta.filename);
-  });
-
-  return Array.from(filenames);
 }

@@ -79,7 +79,7 @@ const CONNECTOR_FIELDS: Record<ConnectorType, string[]> = {
   supabase: ["baseUrl", "apiToken", "tableName", "maxRows"],
   elasticsearch: ["baseUrl", "email", "apiToken", "indexName", "sqlQuery", "maxRows"],
   firestore: ["apiToken", "projectId", "tableName", "maxRows"],
-  dynamodb: ["tableName", "region", "accessKeyId", "secretAccessKey", "maxRows"],
+  dynamodb: ["tableName", "region", "endpoint", "accessKeyId", "secretAccessKey", "maxRows"],
   mongodb: ["baseUrl", "apiToken", "teamId", "projectId", "query", "maxRows"],
   redis_db: ["connectionString", "keyPattern", "maxRows"],
   graphql: ["baseUrl", "apiToken", "authHeaderName", "sqlQuery"],
@@ -578,9 +578,13 @@ export function ConnectorsHubModal({
                     <label className={labelCls}>AWS Access Key ID</label>
                     <input className={inputCls} value={form.accessKeyId} onChange={e => setForm({ ...form, accessKeyId: e.target.value })} />
                   </div>
-                  <div className="space-y-1 sm:col-span-2">
+                  <div className="space-y-1">
                     <label className={labelCls}>AWS Secret Access Key</label>
                     <input type="password" className={inputCls} value={form.secretAccessKey} onChange={e => setForm({ ...form, secretAccessKey: e.target.value })} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className={labelCls}>Custom Endpoint (Optional)</label>
+                    <input className={inputCls} placeholder="https://dynamodb.example.com" value={form.endpoint} onChange={e => setForm({ ...form, endpoint: e.target.value })} />
                   </div>
                 </>
               )}
@@ -787,10 +791,18 @@ export function AuditApiModal({
 
   if (!isOpen) return null;
 
-  const queryCurl = `curl -X POST http://localhost:3000/api/v1/query \\
-  -H "Content-Type: application/json" \\
-  -H "Authorization: Bearer $RAGCHAT_API_KEY" \\
-  -d '{"query":"Summarize Q3 policy","config":{"provider":"${config.provider || "openai"}","modelId":"${config.modelId || "gpt-4o-mini"}","apiKey":"YOUR_KEY","useAgenticRag":${!!config.useAgenticRag},"tenantId":"${config.tenantId || "default"}","userRoles":${JSON.stringify(config.userRoles || ["member"])}}}'`;
+  const curlPayload = JSON.stringify({
+    query: "Summarize Q3 policy",
+    config: {
+      provider: config.provider || "openai",
+      modelId: config.modelId || "gpt-4o-mini",
+      apiKey: "YOUR_KEY",
+      useAgenticRag: !!config.useAgenticRag,
+      tenantId: config.tenantId || "default",
+      userRoles: config.userRoles || ["member"],
+    },
+  }).replace(/'/g, "'\\''");
+  const queryCurl = `curl -X POST http://localhost:3000/api/v1/query \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: Bearer $RAGCHAT_API_KEY" \\\n  -d '${curlPayload}'`;
 
   return (
     <div role="dialog" aria-modal="true" aria-label="Enterprise Operations, Evaluation and API" className="fixed inset-0 z-[200] flex items-center justify-center p-4">

@@ -143,6 +143,7 @@ export default function RAGChatPage() {
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
   const [showConnectorsModal, setShowConnectorsModal] = useState(false);
   const [showAuditModal, setShowAuditModal] = useState(false);
+  const [tenantInput, setTenantInput] = useState("default");
   const [rolesInput, setRolesInput] = useState("member");
   const hasUserSelectedVectorStore = useRef(false);
 
@@ -349,7 +350,7 @@ export default function RAGChatPage() {
     try {
       const response = await fetch("/api/upload", { method: "POST", body: formData });
       if (response.ok) {
-        const data = await response.json();
+        const data = await safeReadJson(response);
         const uploadedNames: string[] = Array.isArray(data.indexedFiles) && data.indexedFiles.length > 0
           ? data.indexedFiles
           : Array.from(files).map(f => f.name);
@@ -1008,10 +1009,18 @@ export default function RAGChatPage() {
                   <div className="space-y-1.5">
                     <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide px-1">Tenant Namespace</label>
                     <input
+                      maxLength={64}
                       className="w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-2.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 transition-colors"
                       placeholder="default"
-                      value={config.tenantId || "default"}
-                      onChange={(e) => setConfig({ ...config, tenantId: e.target.value.replace(/[^a-zA-Z0-9_-]/g, "") || "default" })}
+                      value={tenantInput}
+                      onChange={(e) => {
+                        const sanitized = e.target.value.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64);
+                        setTenantInput(sanitized);
+                        setConfig({ ...config, tenantId: sanitized || "default" });
+                      }}
+                      onBlur={() => {
+                        if (!tenantInput) setTenantInput("default");
+                      }}
                     />
                   </div>
 
