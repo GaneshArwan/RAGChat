@@ -5,7 +5,13 @@ import { sanitizeLog } from "./validation";
 
 function getWorkerBaseUrl(): string | null {
   const url = process.env.WORKER_URL?.trim();
-  if (!url || !validateSafeUrl(url)) return null;
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    if (!["http:", "https:"].includes(parsed.protocol)) return null;
+  } catch {
+    return null;
+  }
   return url.replace(/\/+$/, "");
 }
 

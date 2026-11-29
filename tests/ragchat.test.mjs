@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createRequire } from "node:module";
 import { Document } from "@langchain/core/documents";
 
@@ -16,6 +19,7 @@ const graphRag = require("../.tmp-test/lib/graph-rag.js");
 const connectorTypes = require("../.tmp-test/lib/connectors/types.js");
 const connectorRegistry = require("../.tmp-test/lib/connectors/registry.js");
 const workerClient = require("../.tmp-test/lib/worker-client.js");
+const vectorStore = require("../.tmp-test/lib/vector-store.js");
 
 test("validation: filename safety and secret/password redaction", () => {
   assert.equal(validation.isSafeFilename("Quarterly Report (2026).pdf"), true);
@@ -169,4 +173,62 @@ test("connectors: read-only SQL guard, CSV parser, and 36-connector registry", (
 
   const catalog = connectorRegistry.getConnectorCatalog();
   assert.equal(catalog.length, 36);
+});
+
+test("vector-store & persistence: default provider detection, PINECONE_HOST, GraphRAG delete, and state persistence", () => {
+  const saved = {
+    CHROMA_URL: process.env.CHROMA_URL,
+    QDRANT_URL: process.env.QDRANT_URL,
+    PINECONE_HOST: process.env.PINECONE_HOST,
+    PINECONE_INDEX_HOST: process.env.PINECONE_INDEX_HOST,
+    PINECONE_API_KEY: process.env.PINECONE_API_KEY,
+    RAGCHAT_STATE_DIR: process.env.RAGCHAT_STATE_DIR,
+  };
+  const tmpStateDir = fs.mkdtempSync(path.join(os.tmpdir(), "ragchat-state-"));
+
+  try {
+    delete process.env.CHROMA_URL;
+    process.env.QDRANT_URL = "https://qdrant.example.com:6333";
+    assert.equal(vectorStore.resolveDefaultVectorStoreProvider(), "qdrant");
+
+    delete process.env.QDRANT_URL;
+    process.env.PINECONE_HOST = "https://idx-test.svc.pinecone.io";
+    process.env.PINECONE_API_KEY = "pc-test-key";
+    assert.equal(vectorStore.resolveDefaultVectorStoreProvider(), "pinecone");
+    const adapter = vectorStore.getVectorStoreAdapter();
+    assert.equal(adapter.provider, "pinecone");
+
+    process.env.CHROMA_URL = "http://localhost:8000";
+    assert.equal(vectorStore.resolveDefaultVectorStoreProvider(), "chroma");
+
+    process.env.RAGCHAT_STATE_DIR = tmpStateDir;
+    graphRag.indexGraphFromDocs(
+      [
+        new Document({
+          pageContent: "AlphaService connects to RedisCache for session caching.",
+          metadata: { filename: "alpha.md" },
+        }),
+        new Document({
+          pageContent: "BetaWorker reads from QdrantIndex.",
+          metadata: { filename: "beta.md" },
+        }),
+      ],
+      "persist-tenant"
+    );
+    graphRag.deleteGraphByDoc("alpha.md", "persist-tenant");
+    const afterDelete = graphRag.queryGraphContext("AlphaService RedisCache", "persist-tenant");
+    assert.equal(afterDelete.edges.length, 0);
+    const keptOther = graphRag.queryGraphContext("BetaWorker QdrantIndex", "persist-tenant");
+    assert.ok(keptOther.edges.length > 0);
+    assert.equal(fs.existsSync(path.join(tmpStateDir, "graph-edges.json")), true);
+
+    jobs.commitContentHash("persist-tenant", "beta.md", "deadbeef");
+    assert.equal(fs.existsSync(path.join(tmpStateDir, "content-hashes.json")), true);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(tmpStateDir, { recursive: true, force: true });
+  }
 });

@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import fs from "node:fs";
 import { sanitizeLog } from "./validation";
 import { tokenize } from "./rag-pipeline";
 
@@ -103,6 +104,25 @@ export function recordAuditEvent(event: Omit<AuditEvent, "id" | "timestamp">): A
 }
 
 export function getAuditEvents(tenantId?: string, limit: number = 100): AuditEvent[] {
+  const auditFile = process.env.AUDIT_LOG_FILE?.trim();
+  if (auditRingBuffer.length === 0 && auditFile) {
+    try {
+      if (fs.existsSync(auditFile)) {
+        const lines = fs.readFileSync(auditFile, "utf8").split(/\r?\n/).filter(Boolean);
+        const recent = lines.slice(-MAX_AUDIT_EVENTS).reverse();
+        for (const line of recent) {
+          try {
+            const parsed = JSON.parse(line) as AuditEvent;
+            if (parsed?.id && parsed?.action) auditRingBuffer.push(parsed);
+          } catch {
+            // Skip malformed JSONL line
+          }
+        }
+      }
+    } catch {
+      // Ignore unreadable audit file
+    }
+  }
   const filtered = tenantId
     ? auditRingBuffer.filter(e => e.tenantId === tenantId)
     : auditRingBuffer;

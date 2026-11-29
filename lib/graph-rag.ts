@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { Document } from "@langchain/core/documents";
 
 export interface GraphEdge {
@@ -17,6 +19,40 @@ const g = globalThis as unknown as {
 
 const graphStore: Map<string, GraphEdge[]> =
   g.__ragchatGraphStore || (g.__ragchatGraphStore = new Map());
+let hydratedGraphDir: string | null = null;
+
+function ensureGraphHydrated(): void {
+  const dir = process.env.RAGCHAT_STATE_DIR?.trim();
+  if (!dir || hydratedGraphDir === dir) return;
+  hydratedGraphDir = dir;
+  try {
+    const file = path.join(dir, "graph-edges.json");
+    if (!fs.existsSync(file)) return;
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, GraphEdge[]>;
+    graphStore.clear();
+    for (const [tenant, edges] of Object.entries(raw || {})) {
+      if (Array.isArray(edges)) graphStore.set(tenant, edges.slice(-MAX_EDGES_PER_TENANT));
+    }
+  } catch {
+    // Keep empty in-memory graph when state file is unreadable
+  }
+}
+
+function persistGraphState(): void {
+  const dir = process.env.RAGCHAT_STATE_DIR?.trim();
+  if (!dir) return;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "graph-edges.json");
+    const tmp = `${file}.tmp`;
+    const serialized: Record<string, GraphEdge[]> = {};
+    for (const [tenant, edges] of graphStore.entries()) serialized[tenant] = edges;
+    fs.writeFileSync(tmp, JSON.stringify(serialized), "utf8");
+    fs.renameSync(tmp, file);
+  } catch {
+    // Best-effort persistence; continue in RAM if filesystem is read-only
+  }
+}
 
 const STOP_ENTITIES = new Set([
   "The", "This", "That", "These", "Those", "When", "Where", "What", "Which", "With",
@@ -108,6 +144,7 @@ export function extractGraphTriples(
 }
 
 export function indexGraphFromDocs(docs: Document[], tenantId: string): number {
+  ensureGraphHydrated();
   const safeTenant = tenantId || "default";
   if (!graphStore.has(safeTenant) && graphStore.size >= MAX_TENANTS) {
     const oldestKey = graphStore.keys().next().value;
@@ -131,10 +168,12 @@ export function indexGraphFromDocs(docs: Document[], tenantId: string): number {
 
   const combined = [...retained, ...newEdges].slice(-MAX_EDGES_PER_TENANT);
   graphStore.set(safeTenant, combined);
+  persistGraphState();
   return newEdges.length;
 }
 
 export function deleteGraphByDoc(docName: string, tenantId: string): void {
+  ensureGraphHydrated();
   const safeTenant = tenantId || "default";
   const existing = graphStore.get(safeTenant);
   if (!existing) return;
@@ -142,6 +181,7 @@ export function deleteGraphByDoc(docName: string, tenantId: string): void {
     safeTenant,
     existing.filter((e) => e.docName !== docName)
   );
+  persistGraphState();
 }
 
 export function queryGraphContext(
@@ -150,6 +190,7 @@ export function queryGraphContext(
   activeFilenames?: string[],
   limit = 12
 ): { summary: string; edges: GraphEdge[]; matchedEntities: string[] } {
+  ensureGraphHydrated();
   const safeTenant = tenantId || "default";
   const tenantEdges = graphStore.get(safeTenant) || [];
   if (tenantEdges.length === 0) {
@@ -224,6 +265,7 @@ export function queryGraphContext(
 }
 
 export function getGraphStats(tenantId: string): { edgeCount: number } {
+  ensureGraphHydrated();
   const safeTenant = tenantId || "default";
   return { edgeCount: (graphStore.get(safeTenant) || []).length };
 }

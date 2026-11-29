@@ -140,6 +140,7 @@ export default function RAGChatPage() {
   const [showConnectorsModal, setShowConnectorsModal] = useState(false);
   const [showAuditModal, setShowAuditModal] = useState(false);
   const [rolesInput, setRolesInput] = useState("member");
+  const hasUserSelectedVectorStore = useRef(false);
 
   const fieldErr = (missing: boolean) =>
     showFieldErrors && !isConfigComplete && missing ? "border-red-500 ring-2 ring-red-500/20" : "";
@@ -147,20 +148,26 @@ export default function RAGChatPage() {
   // Database Health Check
   useEffect(() => {
     const checkHealth = async () => {
-      if (config.vectorStoreProvider && config.vectorStoreProvider !== "chroma" && !config.vectorStoreUrl) {
-        setDbStatus('offline');
-        return;
-      }
       try {
-        const params = new URLSearchParams({
-          vectorStoreProvider: config.vectorStoreProvider || "chroma",
-        });
+        const params = new URLSearchParams();
+        if (hasUserSelectedVectorStore.current && config.vectorStoreProvider) {
+          params.set("vectorStoreProvider", config.vectorStoreProvider);
+        }
         if (config.vectorStoreUrl) params.set("vectorStoreUrl", config.vectorStoreUrl);
         if (config.vectorStoreIndex) params.set("vectorStoreIndex", config.vectorStoreIndex);
         const headers: Record<string, string> = {};
         if (config.vectorStoreApiKey) headers["x-vector-store-key"] = config.vectorStoreApiKey;
 
-        const response = await fetch(`/api/health?${params.toString()}`, { headers });
+        const qs = params.toString();
+        const response = await fetch(qs ? `/api/health?${qs}` : "/api/health", { headers });
+        const data = await response.json().catch(() => null);
+        if (!hasUserSelectedVectorStore.current && data?.defaultProvider) {
+          setConfig((prev) =>
+            prev.vectorStoreProvider === data.defaultProvider
+              ? prev
+              : { ...prev, vectorStoreProvider: data.defaultProvider }
+          );
+        }
         setDbStatus(response.ok ? 'online' : 'offline');
       } catch {
         setDbStatus('offline');
@@ -174,10 +181,6 @@ export default function RAGChatPage() {
   // Fetch Library on Load or Tenant/Vector Store Change
   useEffect(() => {
     const fetchLibrary = async () => {
-      if (config.vectorStoreProvider && config.vectorStoreProvider !== "chroma" && !config.vectorStoreUrl) {
-        setIndexedDocuments([]);
-        return;
-      }
       try {
         const params = new URLSearchParams({
           tenantId: config.tenantId || "default",
@@ -601,7 +604,7 @@ export default function RAGChatPage() {
                   <div className="space-y-4">
                     <div className="space-y-1.5">
                       <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide px-1">Vector Store DB</label>
-                      <select className="w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 hover:border-emerald-600/50 transition-colors" value={config.vectorStoreProvider || "chroma"} onChange={(e) => setConfig({ ...config, vectorStoreProvider: e.target.value as any })}>
+                      <select className="w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 hover:border-emerald-600/50 transition-colors" value={config.vectorStoreProvider || "chroma"} onChange={(e) => { hasUserSelectedVectorStore.current = true; setConfig({ ...config, vectorStoreProvider: e.target.value as any }); }}>
                         <option value="chroma">ChromaDB (Local / Self-Hosted)</option>
                         <option value="qdrant">Qdrant (REST Cloud / Cluster)</option>
                         <option value="pinecone">Pinecone (Serverless Namespaces)</option>

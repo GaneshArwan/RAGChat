@@ -159,8 +159,21 @@ export class QdrantAdapter implements IVectorStoreAdapter {
 
   constructor(config?: AppConfig) {
     this.config = config;
-    const rawUrl = config?.vectorStoreUrl || process.env.QDRANT_URL || "";
-    if (!rawUrl || !validateSafeUrl(rawUrl)) {
+    const clientUrl = config?.vectorStoreUrl?.trim();
+    const envUrl = process.env.QDRANT_URL?.trim();
+    if (clientUrl && !validateSafeUrl(clientUrl)) {
+      throw new Error("Blocked unsafe Qdrant URL");
+    }
+    const rawUrl = clientUrl || envUrl || "";
+    if (!rawUrl) {
+      throw new Error("Valid Qdrant URL is required");
+    }
+    try {
+      const parsed = new URL(rawUrl);
+      if (!["http:", "https:"].includes(parsed.protocol)) {
+        throw new Error("Invalid Qdrant protocol");
+      }
+    } catch {
       throw new Error("Valid Qdrant URL is required");
     }
     this.url = rawUrl.replace(/\/+$/, "");
@@ -356,7 +369,7 @@ export class PineconeAdapter implements IVectorStoreAdapter {
 
   constructor(config?: AppConfig) {
     this.config = config;
-    const rawHost = config?.vectorStoreUrl || process.env.PINECONE_INDEX_HOST || "";
+    const rawHost = config?.vectorStoreUrl || process.env.PINECONE_HOST || process.env.PINECONE_INDEX_HOST || "";
     const apiKey = config?.vectorStoreApiKey || process.env.PINECONE_API_KEY || "";
     if (!rawHost || !validateSafeUrl(rawHost) || !apiKey) {
       throw new Error("Valid Pinecone index host URL and API key are required");
@@ -439,32 +452,56 @@ export class PineconeAdapter implements IVectorStoreAdapter {
     return results.slice(0, k);
   }
 
-  async getAllByFilenames(
-    filenames: string[],
-    tenantId: string,
-    userRoles: string[],
-    limit: number = 100
-  ): Promise<Document[]> {
-    // Pinecone requires a vector for query; use vector listing when available
-    try {
-      const listRes = await fetch(
-        `${this.host}/vectors/list?namespace=${encodeURIComponent(tenantId)}&limit=${Math.min(100, limit)}`,
-        { headers: this.headers(), signal: AbortSignal.timeout(10000) }
-      );
-      if (!listRes.ok) return [];
+  private async listAllVectorIds(tenantId: string, maxVectors: number = 1000): Promise<string[]> {
+    const allIds: string[] = [];
+    let paginationToken: string | undefined;
+    for (let page = 0; page < 10 && allIds.length < maxVectors; page++) {
+      const qs = new URLSearchParams({
+        namespace: tenantId,
+        limit: String(Math.min(100, maxVectors - allIds.length)),
+      });
+      if (paginationToken) qs.set("paginationToken", paginationToken);
+      const listRes = await fetch(`${this.host}/vectors/list?${qs.toString()}`, {
+        headers: this.headers(),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!listRes.ok) break;
       const listData = await listRes.json();
       const ids: string[] = (listData?.vectors || []).map((v: any) => v.id).filter(Boolean);
-      if (ids.length === 0) return [];
+      allIds.push(...ids);
+      paginationToken = listData?.pagination?.next;
+      if (!paginationToken || ids.length === 0) break;
+    }
+    return allIds.slice(0, maxVectors);
+  }
 
+  private async fetchVectorsByIds(tenantId: string, ids: string[]): Promise<Record<string, any>> {
+    const merged: Record<string, any> = {};
+    for (let i = 0; i < ids.length; i += 100) {
+      const batch = ids.slice(i, i + 100);
       const params = new URLSearchParams({ namespace: tenantId });
-      ids.forEach(id => params.append("ids", id));
+      batch.forEach(id => params.append("ids", id));
       const fetchRes = await fetch(`${this.host}/vectors/fetch?${params.toString()}`, {
         headers: this.headers(),
         signal: AbortSignal.timeout(15000),
       });
-      if (!fetchRes.ok) return [];
+      if (!fetchRes.ok) continue;
       const fetchData = await fetchRes.json();
-      const vectors = fetchData?.vectors || {};
+      Object.assign(merged, fetchData?.vectors || {});
+    }
+    return merged;
+  }
+
+  async getAllByFilenames(
+    filenames: string[],
+    tenantId: string,
+    userRoles: string[],
+    limit: number = 1000
+  ): Promise<Document[]> {
+    try {
+      const ids = await this.listAllVectorIds(tenantId, limit);
+      if (ids.length === 0) return [];
+      const vectors = await this.fetchVectorsByIds(tenantId, ids);
       const filenameSet = new Set(filenames);
       const docs: Document[] = [];
       for (const vec of Object.values<any>(vectors)) {
@@ -483,25 +520,11 @@ export class PineconeAdapter implements IVectorStoreAdapter {
 
   async listDocuments(tenantId: string, userRoles: string[]): Promise<string[]> {
     try {
-      const listRes = await fetch(
-        `${this.host}/vectors/list?namespace=${encodeURIComponent(tenantId)}&limit=100`,
-        { headers: this.headers(), signal: AbortSignal.timeout(10000) }
-      );
-      if (!listRes.ok) return [];
-      const listData = await listRes.json();
-      const ids: string[] = (listData?.vectors || []).map((v: any) => v.id).filter(Boolean);
+      const ids = await this.listAllVectorIds(tenantId, 1000);
       if (ids.length === 0) return [];
-
-      const params = new URLSearchParams({ namespace: tenantId });
-      ids.forEach(id => params.append("ids", id));
-      const fetchRes = await fetch(`${this.host}/vectors/fetch?${params.toString()}`, {
-        headers: this.headers(),
-        signal: AbortSignal.timeout(10000),
-      });
-      if (!fetchRes.ok) return [];
-      const fetchData = await fetchRes.json();
+      const vectors = await this.fetchVectorsByIds(tenantId, ids);
       const filenames = new Set<string>();
-      for (const vec of Object.values<any>(fetchData?.vectors || {})) {
+      for (const vec of Object.values<any>(vectors)) {
         const meta = vec?.metadata || {};
         if (meta?.filename && hasDocumentAccess({ ...meta, tenantId }, tenantId, userRoles)) {
           filenames.add(meta.filename);
@@ -539,8 +562,15 @@ export class PineconeAdapter implements IVectorStoreAdapter {
   }
 }
 
+export function resolveDefaultVectorStoreProvider(): "chroma" | "qdrant" | "pinecone" {
+  if (process.env.CHROMA_URL?.trim()) return "chroma";
+  if (process.env.QDRANT_URL?.trim()) return "qdrant";
+  if ((process.env.PINECONE_HOST || process.env.PINECONE_INDEX_HOST)?.trim()) return "pinecone";
+  return "chroma";
+}
+
 export function getVectorStoreAdapter(config?: Partial<AppConfig>): IVectorStoreAdapter {
-  const provider = config?.vectorStoreProvider || "chroma";
+  const provider = config?.vectorStoreProvider || resolveDefaultVectorStoreProvider();
   const fullConfig = config as AppConfig | undefined;
   switch (provider) {
     case "qdrant":

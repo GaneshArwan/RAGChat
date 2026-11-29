@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { rateLimit } from "@/lib/rate-limit";
 import { getClientIp } from "@/lib/validation";
-import { getVectorStoreAdapter } from "@/lib/vector-store";
+import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
 
 /**
  * HEALTH CHECK API
@@ -15,7 +15,8 @@ export async function GET(req: Request) {
   }
 
   const { searchParams } = new URL(req.url);
-  const vectorStoreProvider = (searchParams.get("vectorStoreProvider") || "chroma") as "chroma" | "qdrant" | "pinecone";
+  const defaultProvider = resolveDefaultVectorStoreProvider();
+  const vectorStoreProvider = (searchParams.get("vectorStoreProvider") || defaultProvider) as "chroma" | "qdrant" | "pinecone";
   const vectorStoreUrl = searchParams.get("vectorStoreUrl") || undefined;
   const vectorStoreApiKey = req.headers.get("x-vector-store-key") || undefined;
   const vectorStoreIndex = searchParams.get("vectorStoreIndex") || undefined;
@@ -29,11 +30,11 @@ export async function GET(req: Request) {
     });
     const ok = await adapter.healthCheck();
     if (!ok) {
-      return NextResponse.json({ status: "offline", provider: vectorStoreProvider }, { status: 503 });
+      return NextResponse.json({ status: "offline", provider: vectorStoreProvider, defaultProvider }, { status: 503 });
     }
-    return NextResponse.json({ status: "online", provider: vectorStoreProvider });
+    return NextResponse.json({ status: "online", provider: vectorStoreProvider, defaultProvider });
   } catch {
     console.warn(`[Health] ${vectorStoreProvider} heartbeat failed`);
-    return NextResponse.json({ status: "offline", provider: vectorStoreProvider, error: "Database connection failure" }, { status: 503 });
+    return NextResponse.json({ status: "offline", provider: vectorStoreProvider, defaultProvider, error: "Database connection failure" }, { status: 503 });
   }
 }

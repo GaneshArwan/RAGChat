@@ -5,7 +5,7 @@ import { ConfigSchema } from "@/lib/config";
 import { rateLimit } from "@/lib/rate-limit";
 import { getClientIp, isSafeFilename, sanitizeLog } from "@/lib/validation";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
-import { getVectorStoreAdapter } from "@/lib/vector-store";
+import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 import { checkDeltaAndPrepare, commitContentHash, enqueueIngestJob } from "@/lib/jobs";
 import { recordAuditEvent } from "@/lib/security";
@@ -167,10 +167,23 @@ export async function POST(
   const tenantId = String(payload.tenantId || payload.config?.tenantId || "default")
     .replace(/[^a-zA-Z0-9_-]/g, "") || "default";
 
+  const useOpenAiFallback = !!process.env.OPENAI_API_KEY;
+  const fallbackApiKey = process.env.OPENAI_API_KEY || process.env.GOOGLE_API_KEY || "";
+  if (!payload.config && !fallbackApiKey) {
+    return NextResponse.json(
+      { error: "Webhook config or server OPENAI_API_KEY / GOOGLE_API_KEY is required" },
+      { status: 503 }
+    );
+  }
+
   const parsedConfig = ConfigSchema.safeParse(payload.config || {
-    provider: process.env.OPENAI_API_KEY ? "openai" : "gemini",
-    apiKey: process.env.OPENAI_API_KEY || process.env.GOOGLE_API_KEY || "",
-    model: process.env.OPENAI_API_KEY ? "gpt-4o-mini" : "gemini-2.5-flash",
+    provider: useOpenAiFallback ? "openai" : "gemini",
+    apiKey: fallbackApiKey,
+    modelId: useOpenAiFallback ? "gpt-4o-mini" : "gemini-2.5-flash",
+    embeddingProvider: useOpenAiFallback ? "openai" : "gemini",
+    embeddingModelId: useOpenAiFallback ? "text-embedding-3-small" : "text-embedding-004",
+    embeddingKeySource: "main",
+    vectorStoreProvider: resolveDefaultVectorStoreProvider(),
     tenantId,
   });
 

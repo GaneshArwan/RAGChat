@@ -6,6 +6,7 @@ import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { normalizeRoles, recordAuditEvent } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
 import { clearContentHash } from "@/lib/jobs";
+import { deleteGraphByDoc } from "@/lib/graph-rag";
 
 /**
  * DOCUMENT MANAGEMENT API
@@ -38,7 +39,7 @@ export async function GET(req: Request) {
     if (vectorStoreProvider === "qdrant" && !vectorStoreUrl && !process.env.QDRANT_URL) {
       return NextResponse.json({ documents: [] });
     }
-    if (vectorStoreProvider === "pinecone" && ((!vectorStoreUrl && !process.env.PINECONE_INDEX_HOST) || (!vectorStoreApiKey && !process.env.PINECONE_API_KEY))) {
+    if (vectorStoreProvider === "pinecone" && ((!vectorStoreUrl && !process.env.PINECONE_HOST && !process.env.PINECONE_INDEX_HOST) || (!vectorStoreApiKey && !process.env.PINECONE_API_KEY))) {
       return NextResponse.json({ documents: [] });
     }
 
@@ -98,8 +99,15 @@ export async function DELETE(req: Request) {
       vectorStoreApiKey: config?.vectorStoreApiKey,
       vectorStoreIndex: config?.vectorStoreIndex,
     });
+    if (!auth.roles.includes("admin")) {
+      const accessible = await adapter.listDocuments(tenantId, auth.roles);
+      if (!accessible.includes(filename)) {
+        return NextResponse.json({ error: "Forbidden or document not found for your role" }, { status: 403 });
+      }
+    }
     await adapter.deleteByFilename(filename, tenantId);
     clearContentHash(tenantId, filename);
+    deleteGraphByDoc(filename, tenantId);
 
     if (validConfig?.enableAuditLog !== false) {
       recordAuditEvent({

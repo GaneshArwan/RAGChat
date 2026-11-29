@@ -14,7 +14,10 @@ services:
       RAGCHAT_API_KEY: ${RAGCHAT_API_KEY:-change-me-api-key}
       RAGCHAT_JWT_SECRET: ${RAGCHAT_JWT_SECRET:-change-me-jwt-secret}
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:-change-me-webhook-secret}
-      AUDIT_LOG_FILE: /tmp/ragchat-audit.jsonl
+      RAGCHAT_STATE_DIR: /data/state
+      AUDIT_LOG_FILE: /data/state/audit.jsonl
+    volumes:
+      - state_data:/data/state
     depends_on:
       qdrant:
         condition: service_healthy
@@ -69,3 +72,4 @@ services:
 volumes:
   qdrant_data:
   redis_data:
+  state_data:

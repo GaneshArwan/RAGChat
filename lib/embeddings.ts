@@ -18,14 +18,14 @@ class NoOpEmbeddings extends Embeddings {
 }
 
 export function getChromaUrl(): string {
-  const url = process.env.CHROMA_URL || "http://localhost:8000";
-  if (process.env.NODE_ENV === "production") {
-    if (!url) {
-      throw new Error("CHROMA_URL must be set in production");
+  const url = (process.env.CHROMA_URL || "http://localhost:8000").trim();
+  try {
+    const parsed = new URL(url);
+    if (!["http:", "https:"].includes(parsed.protocol)) {
+      throw new Error("Invalid CHROMA_URL protocol");
     }
-    if (!validateSafeUrl(url)) {
-      throw new Error("CHROMA_URL points to an unsafe destination");
-    }
+  } catch {
+    throw new Error("CHROMA_URL must be a valid http/https URL");
   }
   return url;
 }
