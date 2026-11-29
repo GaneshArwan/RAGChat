@@ -1,21 +1,6 @@
 import { Client } from "pg";
 import { isSafeHost } from "../config";
-import { ConnectorDocument, ConnectorPayload, sanitizeConnectorSourceName } from "./types";
-
-const FORBIDDEN_SQL = /\b(insert|update|delete|drop|alter|create|truncate|grant|revoke|copy|execute|call|do)\b/i;
-
-function validateReadOnlySql(sql: string): string {
-  const trimmed = sql.trim().replace(/;+$/, "");
-  if (!trimmed) throw new Error("SQL query cannot be empty");
-  if (trimmed.includes(";")) throw new Error("Multiple SQL statements are prohibited");
-  if (!/^(select|with)\b/i.test(trimmed)) {
-    throw new Error("Only read-only SELECT queries are permitted");
-  }
-  if (FORBIDDEN_SQL.test(trimmed)) {
-    throw new Error("Disallowed SQL keyword detected in query");
-  }
-  return trimmed;
-}
+import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchPostgresConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const connStr = input.connectionString?.trim() || process.env.POSTGRES_URL || "";
@@ -44,7 +29,7 @@ export async function fetchPostgresConnector(input: ConnectorPayload): Promise<C
     const docs: ConnectorDocument[] = [];
 
     if (input.sqlQuery?.trim()) {
-      const safeSql = validateReadOnlySql(input.sqlQuery);
+      const safeSql = assertReadOnlySelect(input.sqlQuery);
       const res = await client.query(`SELECT * FROM (\n${safeSql}\n) AS _rag_sub LIMIT $1`, [maxRows]);
       const cols = res.fields.map(f => f.name);
       const rows = res.rows.map((r, i) => `Row ${i + 1}: ${cols.map(c => `${c}=${JSON.stringify(r[c])}`).join(" | ")}`);

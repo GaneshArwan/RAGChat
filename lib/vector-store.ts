@@ -7,6 +7,7 @@ import { AppConfig, validateSafeUrl } from "./config";
 import { getEmbeddings, getChromaClient, getChromaUrl } from "./embeddings";
 import { hasDocumentAccess } from "./security";
 import { sanitizeLog } from "./validation";
+import { safeFetch } from "./connectors/types";
 
 export interface IVectorStoreAdapter {
   provider: "chroma" | "qdrant" | "pinecone";
@@ -181,6 +182,7 @@ export class QdrantAdapter implements IVectorStoreAdapter {
   provider: "qdrant" = "qdrant";
   private config?: AppConfig;
   private url: string;
+  private isClientUrl: boolean;
   private apiKey?: string;
   private collection: string;
 
@@ -191,6 +193,7 @@ export class QdrantAdapter implements IVectorStoreAdapter {
     if (clientUrl && !validateSafeUrl(clientUrl)) {
       throw new Error("Blocked unsafe Qdrant URL");
     }
+    this.isClientUrl = Boolean(clientUrl);
     const rawUrl = clientUrl || envUrl || "";
     if (!rawUrl) {
       throw new Error("Valid Qdrant URL is required");
@@ -214,21 +217,33 @@ export class QdrantAdapter implements IVectorStoreAdapter {
     return h;
   }
 
-  private async ensureCollection(vectorSize: number) {
-    const check = await fetch(`${this.url}/collections/${encodeURIComponent(this.collection)}`, {
-      headers: this.headers(),
-      signal: AbortSignal.timeout(10000),
+  private async fetchQdrant(path: string, init?: RequestInit, timeoutMs: number = 15000): Promise<Response> {
+    const target = `${this.url}${path}`;
+    const reqInit: RequestInit = { ...init, headers: this.headers() };
+    if (this.isClientUrl) {
+      return await safeFetch(target, reqInit, timeoutMs);
+    }
+    return await fetch(target, {
+      ...reqInit,
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
     });
+  }
+
+  private async ensureCollection(vectorSize: number) {
+    const check = await this.fetchQdrant(`/collections/${encodeURIComponent(this.collection)}`, undefined, 10000);
     if (check.ok) return;
     if (check.status !== 404) {
       throw new Error(`Qdrant collection check failed (${check.status})`);
     }
-    const createRes = await fetch(`${this.url}/collections/${encodeURIComponent(this.collection)}`, {
-      method: "PUT",
-      headers: this.headers(),
-      body: JSON.stringify({ vectors: { size: vectorSize, distance: "Cosine" } }),
-      signal: AbortSignal.timeout(10000),
-    });
+    const createRes = await this.fetchQdrant(
+      `/collections/${encodeURIComponent(this.collection)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ vectors: { size: vectorSize, distance: "Cosine" } }),
+      },
+      10000
+    );
     if (!createRes.ok) {
       throw new Error(`Failed to create Qdrant collection (${createRes.status})`);
     }
@@ -251,12 +266,14 @@ export class QdrantAdapter implements IVectorStoreAdapter {
 
     for (let i = 0; i < points.length; i += 100) {
       const batch = points.slice(i, i + 100);
-      const res = await fetch(`${this.url}/collections/${encodeURIComponent(this.collection)}/points?wait=true`, {
-        method: "PUT",
-        headers: this.headers(),
-        body: JSON.stringify({ points: batch }),
-        signal: AbortSignal.timeout(30000),
-      });
+      const res = await this.fetchQdrant(
+        `/collections/${encodeURIComponent(this.collection)}/points?wait=true`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ points: batch }),
+        },
+        30000
+      );
       if (!res.ok) {
         throw new Error(`Qdrant upsert failed (${res.status})`);
       }
@@ -274,22 +291,24 @@ export class QdrantAdapter implements IVectorStoreAdapter {
     const embeddings = getEmbeddings(this.config);
     const vector = await embeddings.embedQuery(query);
 
-    const res = await fetch(`${this.url}/collections/${encodeURIComponent(this.collection)}/points/search`, {
-      method: "POST",
-      headers: this.headers(),
-      body: JSON.stringify({
-        vector,
-        limit: Math.min(50, k * 2),
-        with_payload: true,
-        filter: {
-          must: [
-            { key: "tenantId", match: { value: tenantId } },
-            { key: "filename", match: { any: filenames } },
-          ],
-        },
-      }),
-      signal: AbortSignal.timeout(15000),
-    });
+    const res = await this.fetchQdrant(
+      `/collections/${encodeURIComponent(this.collection)}/points/search`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          vector,
+          limit: Math.min(50, k * 2),
+          with_payload: true,
+          filter: {
+            must: [
+              { key: "tenantId", match: { value: tenantId } },
+              { key: "filename", match: { any: filenames } },
+            ],
+          },
+        }),
+      },
+      15000
+    );
     if (!res.ok) {
       throw new Error(`Qdrant search failed (${res.status})`);
     }
@@ -317,22 +336,24 @@ export class QdrantAdapter implements IVectorStoreAdapter {
     let offset: any = undefined;
     while (docs.length < limit) {
       const pageLimit = Math.min(250, limit - docs.length);
-      const res = await fetch(`${this.url}/collections/${encodeURIComponent(this.collection)}/points/scroll`, {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify({
-          limit: pageLimit,
-          ...(offset !== undefined ? { offset } : {}),
-          with_payload: true,
-          filter: {
-            must: [
-              { key: "tenantId", match: { value: tenantId } },
-              { key: "filename", match: { any: filenames } },
-            ],
-          },
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
+      const res = await this.fetchQdrant(
+        `/collections/${encodeURIComponent(this.collection)}/points/scroll`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            limit: pageLimit,
+            ...(offset !== undefined ? { offset } : {}),
+            with_payload: true,
+            filter: {
+              must: [
+                { key: "tenantId", match: { value: tenantId } },
+                { key: "filename", match: { any: filenames } },
+              ],
+            },
+          }),
+        },
+        15000
+      );
       if (!res.ok) break;
       const data = await res.json();
       const points = Array.isArray(data?.result?.points) ? data.result.points : [];
@@ -353,17 +374,19 @@ export class QdrantAdapter implements IVectorStoreAdapter {
     const filenames = new Set<string>();
     let offset: any = undefined;
     for (let page = 0; page < 20; page++) {
-      const res = await fetch(`${this.url}/collections/${encodeURIComponent(this.collection)}/points/scroll`, {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify({
-          limit: 500,
-          ...(offset !== undefined ? { offset } : {}),
-          with_payload: true,
-          filter: { must: [{ key: "tenantId", match: { value: tenantId } }] },
-        }),
-        signal: AbortSignal.timeout(10000),
-      });
+      const res = await this.fetchQdrant(
+        `/collections/${encodeURIComponent(this.collection)}/points/scroll`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            limit: 500,
+            ...(offset !== undefined ? { offset } : {}),
+            with_payload: true,
+            filter: { must: [{ key: "tenantId", match: { value: tenantId } }] },
+          }),
+        },
+        10000
+      );
       if (!res.ok) break;
       const data = await res.json();
       const points = Array.isArray(data?.result?.points) ? data.result.points : [];
@@ -380,29 +403,28 @@ export class QdrantAdapter implements IVectorStoreAdapter {
   }
 
   async deleteByFilename(filename: string, tenantId: string): Promise<void> {
-    const res = await fetch(`${this.url}/collections/${encodeURIComponent(this.collection)}/points/delete?wait=true`, {
-      method: "POST",
-      headers: this.headers(),
-      body: JSON.stringify({
-        filter: {
-          must: [
-            { key: "tenantId", match: { value: tenantId } },
-            { key: "filename", match: { value: filename } },
-          ],
-        },
-      }),
-      signal: AbortSignal.timeout(15000),
-    });
+    const res = await this.fetchQdrant(
+      `/collections/${encodeURIComponent(this.collection)}/points/delete?wait=true`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          filter: {
+            must: [
+              { key: "tenantId", match: { value: tenantId } },
+              { key: "filename", match: { value: filename } },
+            ],
+          },
+        }),
+      },
+      15000
+    );
     if (!res.ok) {
       throw new Error(`Qdrant delete failed (${res.status})`);
     }
   }
 
   async healthCheck(): Promise<boolean> {
-    const res = await fetch(`${this.url}/healthz`, {
-      headers: this.headers(),
-      signal: AbortSignal.timeout(5000),
-    });
+    const res = await this.fetchQdrant(`/healthz`, undefined, 5000);
     return res.ok;
   }
 }
@@ -411,15 +433,18 @@ export class PineconeAdapter implements IVectorStoreAdapter {
   provider: "pinecone" = "pinecone";
   private config?: AppConfig;
   private host: string;
+  private isClientUrl: boolean;
   private apiKey: string;
 
   constructor(config?: AppConfig) {
     this.config = config;
-    const rawHost = config?.vectorStoreUrl || process.env.PINECONE_HOST || process.env.PINECONE_INDEX_HOST || "";
+    const clientUrl = config?.vectorStoreUrl?.trim();
+    const rawHost = clientUrl || process.env.PINECONE_HOST || process.env.PINECONE_INDEX_HOST || "";
     const apiKey = config?.vectorStoreApiKey || process.env.PINECONE_API_KEY || "";
-    if (!rawHost || !validateSafeUrl(rawHost) || !apiKey) {
+    if (!rawHost || (clientUrl && !validateSafeUrl(rawHost)) || !apiKey) {
       throw new Error("Valid Pinecone index host URL and API key are required");
     }
+    this.isClientUrl = Boolean(clientUrl);
     this.host = rawHost.replace(/\/+$/, "");
     this.apiKey = apiKey;
   }
@@ -429,6 +454,19 @@ export class PineconeAdapter implements IVectorStoreAdapter {
       "Content-Type": "application/json",
       "Api-Key": this.apiKey,
     };
+  }
+
+  private async fetchPinecone(path: string, init?: RequestInit, timeoutMs: number = 15000): Promise<Response> {
+    const target = `${this.host}${path}`;
+    const reqInit: RequestInit = { ...init, headers: this.headers() };
+    if (this.isClientUrl) {
+      return await safeFetch(target, reqInit, timeoutMs);
+    }
+    return await fetch(target, {
+      ...reqInit,
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
   }
 
   private sanitizePineconeMeta(meta: Record<string, any>, tenantId: string, text: string): Record<string, string | number | boolean | string[]> {
@@ -471,12 +509,14 @@ export class PineconeAdapter implements IVectorStoreAdapter {
     for (const [tenantId, upserts] of byTenant.entries()) {
       for (let i = 0; i < upserts.length; i += 100) {
         const batch = upserts.slice(i, i + 100);
-        const res = await fetch(`${this.host}/vectors/upsert`, {
-          method: "POST",
-          headers: this.headers(),
-          body: JSON.stringify({ vectors: batch, namespace: tenantId }),
-          signal: AbortSignal.timeout(30000),
-        });
+        const res = await this.fetchPinecone(
+          `/vectors/upsert`,
+          {
+            method: "POST",
+            body: JSON.stringify({ vectors: batch, namespace: tenantId }),
+          },
+          30000
+        );
         if (!res.ok) {
           throw new Error(`Pinecone upsert failed (${res.status})`);
         }
@@ -495,18 +535,20 @@ export class PineconeAdapter implements IVectorStoreAdapter {
     const embeddings = getEmbeddings(this.config);
     const vector = await embeddings.embedQuery(query);
 
-    const res = await fetch(`${this.host}/query`, {
-      method: "POST",
-      headers: this.headers(),
-      body: JSON.stringify({
-        vector,
-        topK: Math.min(50, k * 2),
-        namespace: tenantId,
-        includeMetadata: true,
-        filter: { filename: { $in: filenames } },
-      }),
-      signal: AbortSignal.timeout(15000),
-    });
+    const res = await this.fetchPinecone(
+      `/query`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          vector,
+          topK: Math.min(50, k * 2),
+          namespace: tenantId,
+          includeMetadata: true,
+          filter: { filename: { $in: filenames } },
+        }),
+      },
+      15000
+    );
     if (!res.ok) {
       throw new Error(`Pinecone query failed (${res.status})`);
     }
@@ -533,10 +575,7 @@ export class PineconeAdapter implements IVectorStoreAdapter {
         limit: String(Math.min(100, maxVectors - allIds.length)),
       });
       if (paginationToken) qs.set("paginationToken", paginationToken);
-      const listRes = await fetch(`${this.host}/vectors/list?${qs.toString()}`, {
-        headers: this.headers(),
-        signal: AbortSignal.timeout(10000),
-      });
+      const listRes = await this.fetchPinecone(`/vectors/list?${qs.toString()}`, undefined, 10000);
       if (!listRes.ok) break;
       const listData = await listRes.json();
       const ids: string[] = (listData?.vectors || []).map((v: any) => v.id).filter(Boolean);
@@ -553,10 +592,7 @@ export class PineconeAdapter implements IVectorStoreAdapter {
       const batch = ids.slice(i, i + 100);
       const params = new URLSearchParams({ namespace: tenantId });
       batch.forEach(id => params.append("ids", id));
-      const fetchRes = await fetch(`${this.host}/vectors/fetch?${params.toString()}`, {
-        headers: this.headers(),
-        signal: AbortSignal.timeout(15000),
-      });
+      const fetchRes = await this.fetchPinecone(`/vectors/fetch?${params.toString()}`, undefined, 15000);
       if (!fetchRes.ok) continue;
       const fetchData = await fetchRes.json();
       Object.assign(merged, fetchData?.vectors || {});
@@ -620,15 +656,17 @@ export class PineconeAdapter implements IVectorStoreAdapter {
     }
     for (let i = 0; i < matchingIds.length; i += 100) {
       const batch = matchingIds.slice(i, i + 100);
-      const res = await fetch(`${this.host}/vectors/delete`, {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify({
-          namespace: tenantId,
-          ids: batch,
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
+      const res = await this.fetchPinecone(
+        `/vectors/delete`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            namespace: tenantId,
+            ids: batch,
+          }),
+        },
+        15000
+      );
       if (!res.ok) {
         throw new Error(`Pinecone delete failed (${res.status})`);
       }
@@ -636,12 +674,14 @@ export class PineconeAdapter implements IVectorStoreAdapter {
   }
 
   async healthCheck(): Promise<boolean> {
-    const res = await fetch(`${this.host}/describe_index_stats`, {
-      method: "POST",
-      headers: this.headers(),
-      body: JSON.stringify({}),
-      signal: AbortSignal.timeout(5000),
-    });
+    const res = await this.fetchPinecone(
+      `/describe_index_stats`,
+      {
+        method: "POST",
+        body: JSON.stringify({}),
+      },
+      5000
+    );
     return res.ok;
   }
 }

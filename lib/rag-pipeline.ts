@@ -6,6 +6,7 @@ import { sanitizeLog } from "./validation";
 import type { IVectorStoreAdapter } from "./vector-store";
 import { PipelineTracer, StageTrace } from "./telemetry";
 import { queryGraphContext } from "./graph-rag";
+import { safeFetch } from "./connectors/types";
 import { bm25ViaWorkerOrLocal } from "./worker-client";
 
 const STOPWORDS = new Set([
@@ -230,12 +231,15 @@ export async function rerankDocuments(
       return { docs: docs.slice(0, topN), reranked: false };
     }
 
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(15000),
-    });
+    const res = await safeFetch(
+      endpoint,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+      },
+      15000
+    );
 
     if (!res.ok) {
       console.warn(`[RAG] Rerank failed (${res.status}), falling back to top-${topN} RRF results.`);

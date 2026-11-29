@@ -1,14 +1,4 @@
-import { ConnectorDocument, ConnectorPayload, htmlToText, safeFetch, sanitizeConnectorSourceName } from "./types";
-
-const FORBIDDEN_SQL = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|call)\b/i;
-
-function assertReadOnlySelect(sql: string, defaultSql: string): string {
-  const raw = (sql || defaultSql).trim().replace(/;+$/, "");
-  if (!raw || raw.includes(";") || !/^(select|with)\b/i.test(raw) || FORBIDDEN_SQL.test(raw)) {
-    throw new Error("Only single read-only SELECT queries are permitted");
-  }
-  return raw;
-}
+import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, htmlToText, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchSalesforceConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const baseUrl = (input.baseUrl?.trim() || process.env.SALESFORCE_INSTANCE_URL || "").replace(/\/+$/, "");

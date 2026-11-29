@@ -391,3 +391,26 @@ test("rate-limit & config: isolated route buckets and optional vectorStoreProvid
   });
   assert.equal(parsed.vectorStoreProvider, undefined);
 });
+
+test("connectors & safeFetch: Databricks default SQL passes and safeFetch blocks unsafe targets in prod", async () => {
+  const databricksDefault = connectorTypes.assertReadOnlySelect(
+    "",
+    "SELECT table_catalog, table_schema, table_name FROM information_schema.tables LIMIT 25"
+  );
+  assert.ok(databricksDefault.startsWith("SELECT table_catalog"));
+
+  const prevEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = "production";
+  try {
+    await assert.rejects(
+      () => connectorTypes.safeFetch("http://169.254.169.254/latest/meta-data/"),
+      /Blocked unsafe/
+    );
+    await assert.rejects(
+      () => connectorTypes.safeFetch("http://[::ffff:169.254.169.254]/"),
+      /Blocked unsafe/
+    );
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+  }
+});

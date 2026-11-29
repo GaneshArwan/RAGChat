@@ -47,13 +47,15 @@ function verifyWebhookSignature(
   if (provider === "slack") {
     const slackSig = req.headers.get("x-slack-signature") || "";
     const ts = req.headers.get("x-slack-request-timestamp") || "";
-    const tsNum = Number(ts);
-    if (!Number.isFinite(tsNum) || Math.abs(Math.floor(Date.now() / 1000) - tsNum) > 300) {
-      return { valid: false, reason: "Stale or invalid Slack timestamp" };
-    }
-    const expected = `v0=${crypto.createHmac("sha256", secret).update(`v0:${ts}:${rawBody}`).digest("hex")}`;
-    if (slackSig && ts && timingSafeMatch(expected, slackSig)) {
-      return { valid: true };
+    if (slackSig || ts) {
+      const tsNum = Number(ts);
+      if (!Number.isFinite(tsNum) || Math.abs(Math.floor(Date.now() / 1000) - tsNum) > 300) {
+        return { valid: false, reason: "Stale or invalid Slack timestamp" };
+      }
+      const expected = `v0=${crypto.createHmac("sha256", secret).update(`v0:${ts}:${rawBody}`).digest("hex")}`;
+      if (slackSig && ts && timingSafeMatch(expected, slackSig)) {
+        return { valid: true };
+      }
     }
   }
 

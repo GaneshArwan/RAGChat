@@ -146,6 +146,8 @@ export async function safeFetch(url: string, init?: RequestInit, timeoutMs: numb
         const headers = new Headers(currentInit.headers);
         headers.delete("authorization");
         headers.delete("cookie");
+        headers.delete("api-key");
+        headers.delete("x-api-key");
         currentInit = { ...currentInit, headers };
       }
       if (res.status === 303) {

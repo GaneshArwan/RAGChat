@@ -105,7 +105,10 @@ export async function fetchDatabricksConnector(input: ConnectorPayload): Promise
     throw new Error("Databricks Workspace URL, Token, and SQL Warehouse ID are required");
   }
 
-  const sql = assertReadOnlySelect(input.sqlQuery || "", "SHOW TABLES");
+  const sql = assertReadOnlySelect(
+    input.sqlQuery || "",
+    "SELECT table_catalog, table_schema, table_name FROM information_schema.tables LIMIT 25"
+  );
   const res = await safeFetch(`${baseUrl}/api/2.0/sql/statements`, {
     method: "POST",
     headers: {

@@ -1,14 +1,4 @@
-import { ConnectorDocument, ConnectorPayload, parseCsv, safeFetch, sanitizeConnectorSourceName } from "./types";
-
-const FORBIDDEN_SQL = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|call)\b/i;
-
-function assertReadOnlySql(sql: string): string {
-  const trimmed = sql.trim().replace(/;+$/, "");
-  if (!trimmed || trimmed.includes(";") || !/^(select|with)\b/i.test(trimmed) || FORBIDDEN_SQL.test(trimmed)) {
-    throw new Error("Only single read-only SELECT queries are permitted");
-  }
-  return trimmed;
-}
+import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, parseCsv, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchGmailConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const token = input.apiToken?.trim() || process.env.GMAIL_ACCESS_TOKEN || process.env.GOOGLE_DRIVE_ACCESS_TOKEN || "";
@@ -82,7 +72,7 @@ export async function fetchGoogleSheetsConnector(input: ConnectorPayload): Promi
 export async function fetchBigQueryConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const token = input.apiToken?.trim() || process.env.BIGQUERY_ACCESS_TOKEN || "";
   const projectId = input.projectId?.trim() || process.env.GOOGLE_CLOUD_PROJECT || "";
-  const sql = assertReadOnlySql(input.sqlQuery || "");
+  const sql = assertReadOnlySelect(input.sqlQuery || "");
   if (!token || !projectId) throw new Error("BigQuery OAuth Token, GCP Project ID, and SELECT SQL are required");
 
   const res = await safeFetch(

@@ -67,7 +67,7 @@ const CONNECTOR_FIELDS: Record<ConnectorType, string[]> = {
   msteams: ["apiToken", "teamId", "channelId"],
   discord: ["apiToken", "channelId", "maxRows"],
   meta: ["apiToken", "channelId", "maxRows"],
-  salesforce: ["baseUrl", "apiToken", "query", "maxRows"],
+  salesforce: ["baseUrl", "apiToken", "sqlQuery", "maxRows"],
   zendesk: ["baseUrl", "email", "apiToken", "query", "maxRows"],
   hubspot: ["apiToken", "query", "maxRows"],
   airtable: ["apiToken", "projectId", "tableName", "maxRows"],
@@ -83,7 +83,7 @@ const CONNECTOR_FIELDS: Record<ConnectorType, string[]> = {
   mongodb: ["baseUrl", "apiToken", "teamId", "projectId", "query", "maxRows"],
   redis_db: ["connectionString", "keyPattern", "maxRows"],
   graphql: ["baseUrl", "apiToken", "authHeaderName", "sqlQuery"],
-  rest_api: ["baseUrl", "apiToken", "authHeaderName"],
+  rest_api: ["baseUrl", "apiToken", "authHeaderName", "maxRows"],
 };
 
 export function ConnectorsHubModal({
