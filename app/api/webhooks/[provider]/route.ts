@@ -189,7 +189,8 @@ export async function POST(
     }
 
     const tenantId = String(payload.tenantId || payload.config?.tenantId || "default")
-      .replace(/[^a-zA-Z0-9_-]/g, "") || "default";
+      .replace(/[^a-zA-Z0-9_-]/g, "")
+      .slice(0, 64) || "default";
 
     const useOpenAiFallback = !!process.env.OPENAI_API_KEY;
     const fallbackApiKey = process.env.OPENAI_API_KEY || process.env.GOOGLE_API_KEY || "";
@@ -286,6 +287,13 @@ export async function POST(
 
       return { indexedFiles, skippedUnchanged, skippedProtected, chunkCount: allChunks.length, redactions: totalRedactions };
     }, roles);
+
+    if (job.status === "failed") {
+      return NextResponse.json(
+        { accepted: false, queued: false, provider, jobId: job.id, error: job.error || "Job queue capacity reached" },
+        { status: 503 }
+      );
+    }
 
     console.log(`[Webhook:${sanitizeLog(provider)}] Queued sync job ${job.id} for tenant=${sanitizeLog(tenantId)}`);
     return NextResponse.json({ accepted: true, queued: true, provider, jobId: job.id }, { status: 202 });

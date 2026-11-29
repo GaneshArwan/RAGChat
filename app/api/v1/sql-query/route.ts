@@ -32,6 +32,7 @@ async function introspectAndRunPostgres(
   buildSql: (schemaSummary: string) => Promise<string>
 ): Promise<{ sql: string; rows: any[]; schemaTables: string[] }> {
   const client = new PgClient(clientConfig);
+  client.on("error", () => {});
   await client.connect();
   try {
     await client.query("BEGIN READ ONLY");
@@ -86,16 +87,18 @@ async function introspectAndRunMysql(
   buildSql: (schemaSummary: string) => Promise<string>
 ): Promise<{ sql: string; rows: any[]; schemaTables: string[] }> {
   const conn = await mysql.createConnection(mysqlConfig);
+  conn.on("error", () => {});
   try {
-    await conn.query("START TRANSACTION READ ONLY");
-    const [colRows] = await conn.query(
-      `SELECT table_name, column_name, data_type
+    await conn.query({ sql: "START TRANSACTION READ ONLY", timeout: 10000 });
+    const [colRows] = await conn.query({
+      sql: `SELECT table_name, column_name, data_type
        FROM information_schema.columns
        WHERE table_schema = COALESCE(NULLIF(?, ''), DATABASE())
        ORDER BY table_name, ordinal_position
        LIMIT 150`,
-      [dbName]
-    );
+      values: [dbName],
+      timeout: 10000,
+    });
 
     const byTable = new Map<string, string[]>();
     for (const r of Array.isArray(colRows) ? (colRows as any[]) : []) {
@@ -116,8 +119,12 @@ async function introspectAndRunMysql(
 
     const generatedSql = await buildSql(schemaSummary);
     const safeSql = assertReadOnlySelect(generatedSql);
-    const [rows] = await conn.query(`SELECT * FROM (\n${safeSql}\n) AS _rag_sql LIMIT ?`, [maxRows]);
-    await conn.query("COMMIT");
+    const [rows] = await conn.query({
+      sql: `SELECT * FROM (\n${safeSql}\n) AS _rag_sql LIMIT ?`,
+      values: [maxRows],
+      timeout: 10000,
+    });
+    await conn.query({ sql: "COMMIT", timeout: 10000 });
 
     return {
       sql: safeSql,

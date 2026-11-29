@@ -164,3 +164,15 @@ func TestRedactPIIApiKeysAndAmexAndMaxBytes413(t *testing.T) {
 		t.Fatalf("expected 413 for >16MB body, got %d", rec.Code)
 	}
 }
+
+func TestRedactPIIPhoneBoundariesAndNoNumericCorruption(t *testing.T) {
+	input := "Timestamp 1732870000, Order 17328700005, Call (415) 555-0199 or +1-415-555-0199"
+	redacted, count := redactPII(input)
+	if count != 2 {
+		t.Fatalf("expected 2 phone redactions, got %d (%s)", count, redacted)
+	}
+	expected := "Timestamp 1732870000, Order 17328700005, Call [REDACTED_PHONE] or [REDACTED_PHONE]"
+	if redacted != expected {
+		t.Fatalf("expected %q, got %q", expected, redacted)
+	}
+}

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { ConfigSchema } from "@/lib/config";
+import { canUseServerEnvCreds, ConfigSchema, validateSafeUrl } from "@/lib/config";
+import { encodePathSegment, normalizeCleanBaseUrl } from "@/lib/connectors/types";
 import { rateLimit } from "@/lib/rate-limit";
 import { sanitizeLog, isSafeFilename, getClientIp, readRequestJsonBounded, PayloadTooLargeError } from "@/lib/validation";
 import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
@@ -14,6 +15,36 @@ import { deleteGraphByDoc } from "@/lib/graph-rag";
  */
 
 const ALLOWED_VECTOR_PROVIDERS = new Set(["chroma", "qdrant", "pinecone"]);
+
+function validateVectorStoreParams(
+  provider: string,
+  url: unknown,
+  index: unknown
+): string | null {
+  if (url !== undefined && url !== "") {
+    if (typeof url !== "string" || !validateSafeUrl(url)) {
+      return "Invalid vectorStoreUrl";
+    }
+    try {
+      normalizeCleanBaseUrl(url, "vectorStoreUrl");
+    } catch {
+      return "Invalid vectorStoreUrl";
+    }
+  }
+  if (index !== undefined && index !== "") {
+    if (typeof index !== "string" || index.length > 128) {
+      return "Invalid vectorStoreIndex";
+    }
+    if (provider === "qdrant") {
+      try {
+        encodePathSegment(index, "Qdrant collection");
+      } catch {
+        return "Invalid vectorStoreIndex";
+      }
+    }
+  }
+  return null;
+}
 
 export async function GET(req: Request) {
   try {
@@ -50,11 +81,20 @@ export async function GET(req: Request) {
     const vectorStoreUrl = searchParams.get("vectorStoreUrl") || undefined;
     const vectorStoreApiKey = req.headers.get("x-vector-store-key") || undefined;
     const vectorStoreIndex = searchParams.get("vectorStoreIndex") || undefined;
+    const paramErr = validateVectorStoreParams(vectorStoreProvider, vectorStoreUrl, vectorStoreIndex);
+    if (paramErr) {
+      return NextResponse.json({ error: paramErr }, { status: 400 });
+    }
 
     if (vectorStoreProvider === "qdrant" && !vectorStoreUrl && !process.env.QDRANT_URL) {
       return NextResponse.json({ documents: [] });
     }
-    if (vectorStoreProvider === "pinecone" && ((!vectorStoreUrl && !process.env.PINECONE_HOST && !process.env.PINECONE_INDEX_HOST) || (!vectorStoreApiKey && !process.env.PINECONE_API_KEY))) {
+    const envPineconeHost = process.env.PINECONE_HOST || process.env.PINECONE_INDEX_HOST;
+    const allowEnvPinecone = canUseServerEnvCreds(vectorStoreUrl, envPineconeHost);
+    if (
+      vectorStoreProvider === "pinecone" &&
+      ((!vectorStoreUrl && !envPineconeHost) || (!vectorStoreApiKey && !(allowEnvPinecone && process.env.PINECONE_API_KEY)))
+    ) {
       return NextResponse.json({ documents: [] });
     }
 
@@ -101,6 +141,18 @@ export async function DELETE(req: Request) {
 
     const parsedConfig = config && config.provider ? ConfigSchema.safeParse(config) : null;
     const validConfig = parsedConfig?.success ? parsedConfig.data : undefined;
+    if (!validConfig && config) {
+      if (config.tenantId !== undefined && typeof config.tenantId !== "string") {
+        return NextResponse.json({ error: "Invalid tenantId" }, { status: 400 });
+      }
+      if (
+        config.userRoles !== undefined &&
+        typeof config.userRoles !== "string" &&
+        (!Array.isArray(config.userRoles) || !config.userRoles.every((r: unknown) => typeof r === "string"))
+      ) {
+        return NextResponse.json({ error: "Invalid userRoles" }, { status: 400 });
+      }
+    }
 
     const auth = resolveAuthContext(
       req,
@@ -119,31 +171,30 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const tenantId = auth.tenantId;
+    const effectiveProvider = validConfig
+      ? (validConfig.vectorStoreProvider || resolveDefaultVectorStoreProvider())
+      : (config?.vectorStoreProvider || resolveDefaultVectorStoreProvider());
+    if (typeof effectiveProvider !== "string" || !ALLOWED_VECTOR_PROVIDERS.has(effectiveProvider)) {
+      return NextResponse.json({ error: "Invalid vectorStoreProvider" }, { status: 400 });
+    }
     if (!validConfig && config) {
-      if (
-        config.vectorStoreProvider !== undefined &&
-        (typeof config.vectorStoreProvider !== "string" || !ALLOWED_VECTOR_PROVIDERS.has(config.vectorStoreProvider))
-      ) {
-        return NextResponse.json({ error: "Invalid vectorStoreProvider" }, { status: 400 });
-      }
-      if (config.vectorStoreUrl !== undefined && typeof config.vectorStoreUrl !== "string") {
-        return NextResponse.json({ error: "Invalid vectorStoreUrl" }, { status: 400 });
-      }
       if (config.vectorStoreApiKey !== undefined && typeof config.vectorStoreApiKey !== "string") {
         return NextResponse.json({ error: "Invalid vectorStoreApiKey" }, { status: 400 });
       }
-      if (
-        config.vectorStoreIndex !== undefined &&
-        (typeof config.vectorStoreIndex !== "string" || config.vectorStoreIndex.length > 128)
-      ) {
-        return NextResponse.json({ error: "Invalid vectorStoreIndex" }, { status: 400 });
-      }
+    }
+    const delParamErr = validateVectorStoreParams(
+      effectiveProvider,
+      validConfig ? validConfig.vectorStoreUrl : config?.vectorStoreUrl,
+      validConfig ? validConfig.vectorStoreIndex : config?.vectorStoreIndex
+    );
+    if (delParamErr) {
+      return NextResponse.json({ error: delParamErr }, { status: 400 });
     }
     const adapter = getVectorStoreAdapter(
       validConfig
         ? { ...validConfig, tenantId }
         : {
-            vectorStoreProvider: (config?.vectorStoreProvider || resolveDefaultVectorStoreProvider()) as "chroma" | "qdrant" | "pinecone",
+            vectorStoreProvider: effectiveProvider as "chroma" | "qdrant" | "pinecone",
             vectorStoreUrl: config?.vectorStoreUrl,
             vectorStoreApiKey: config?.vectorStoreApiKey,
             vectorStoreIndex: config?.vectorStoreIndex,

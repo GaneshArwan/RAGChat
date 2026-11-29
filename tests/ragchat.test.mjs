@@ -1234,3 +1234,84 @@ test("loop sweep 14 hardening: BYOK usesServerConnectorEnv, Databricks warehouse
     await new Promise((resolve) => srv.close(resolve));
   }
 });
+
+test("loop sweep 16 hardening: eval recall file-scope, rerank index/endpoint, auth/role types, DynamoDB SigV4 URI, queue cap", async () => {
+  assert.equal(
+    evalMod.computeRecallAtK(
+      [{ content: "refund within 30 days", filename: "blog.md" }],
+      ["refund", "30 days"],
+      "policy.pdf"
+    ),
+    0
+  );
+  assert.equal(
+    evalMod.computeRecallAtK(
+      [{ content: "refund within 30 days", filename: "policy.pdf" }],
+      ["refund", "30 days"],
+      "policy.pdf"
+    ),
+    1
+  );
+
+  const authBad = auth.resolveAuthContext(new Request("http://localhost/api/documents"), 123, [123, "admin"]);
+  assert.equal(authBad?.tenantId, "default");
+  assert.deepEqual(authBad?.roles, ["admin"]);
+
+  const authLong = auth.resolveAuthContext(new Request("http://localhost/api/documents"), "t".repeat(200), "member");
+  assert.equal(authLong?.tenantId.length, 64);
+
+  let ddbPath = "";
+  let ddbAuth = "";
+  const srv = http.createServer((req, res) => {
+    if ((req.url || "").startsWith("/rerank")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ results: [{ index: 0.5 }] }));
+      return;
+    }
+    if (req.headers["x-amz-target"] === "DynamoDB_20120810.Scan") {
+      ddbPath = req.url || "";
+      ddbAuth = String(req.headers.authorization || "");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ Items: [{ id: { S: "ok" } }] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const addr = srv.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+
+  try {
+    const docs = [
+      new Document({ pageContent: "doc1", metadata: { filename: "a.txt", page: 1 } }),
+      new Document({ pageContent: "doc2", metadata: { filename: "b.txt", page: 1 } }),
+    ];
+    const rr = await ragPipeline.rerankDocuments(
+      "q",
+      docs,
+      { provider: "openai", modelId: "gpt-4o-mini", useReranking: true, rerankProvider: "custom" },
+      "k",
+      `http://127.0.0.1:${port}/rerank`,
+      2
+    );
+    assert.equal(rr.reranked, false);
+    assert.equal(rr.docs.length, 2);
+    assert.equal(ragPipeline.dedupeDocs(rr.docs).length, 2);
+
+    const ddbDocs = await nosqlSearch.fetchDynamoDbConnector({
+      type: "dynamodb",
+      tableName: "t",
+      endpoint: `http://127.0.0.1:${port}/ddb`,
+      region: "us-east-1",
+      accessKeyId: "AKIA",
+      secretAccessKey: "SECRET",
+    });
+    assert.equal(ddbPath, "/ddb/");
+    assert.ok(ddbAuth.includes("Signature="));
+    assert.equal(ddbDocs.length, 1);
+  } finally {
+    await connectorTypes.closeSafeDispatcher();
+    await new Promise((resolve) => srv.close(resolve));
+  }
+});

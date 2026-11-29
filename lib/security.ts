@@ -74,8 +74,15 @@ export function redactObjectPii<T>(value: T): { value: T; redactions: number } {
 
 export function normalizeRoles(roles?: string[] | string): string[] {
   if (!roles) return ["member"];
-  const list = Array.isArray(roles) ? roles : roles.split(",");
-  const cleaned = list.map(r => r.trim().toLowerCase()).filter(Boolean).slice(0, 20);
+  let list: unknown[];
+  if (Array.isArray(roles)) list = roles;
+  else if (typeof roles === "string") list = roles.split(",");
+  else return ["member"];
+  const cleaned = list
+    .filter((r): r is string => typeof r === "string")
+    .map(r => r.trim().toLowerCase())
+    .filter(Boolean)
+    .slice(0, 20);
   return cleaned.length > 0 ? Array.from(new Set(cleaned)) : ["member"];
 }
 

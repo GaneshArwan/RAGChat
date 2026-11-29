@@ -203,6 +203,13 @@ export async function POST(req: Request) {
       }
     }, roles);
 
+    if (job.status === "failed") {
+      return NextResponse.json(
+        { error: job.error || "Job queue capacity reached; try again later", jobId: job.id, job },
+        { status: 503 }
+      );
+    }
+
     return NextResponse.json({ message: "Ingestion job queued", jobId: job.id, job }, { status: 202 });
   } catch (error: any) {
     console.error("[Jobs] Create error:", sanitizeLog(error?.message || "Unknown error"));

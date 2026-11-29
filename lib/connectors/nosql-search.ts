@@ -175,7 +175,7 @@ export async function fetchDynamoDbConnector(input: ConnectorPayload): Promise<C
   }
 
   const body = JSON.stringify({ TableName: tableName, Limit: Math.min(100, input.maxRows || 50) });
-  const parsed = new URL(endpointBase);
+  const targetUrl = new URL(`${endpointBase}/`);
   const now = new Date();
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
   const dateStamp = amzDate.slice(0, 8);
@@ -184,9 +184,9 @@ export async function fetchDynamoDbConnector(input: ConnectorPayload): Promise<C
 
   const payloadHash = sha256(body);
   const amzTarget = "DynamoDB_20120810.Scan";
-  const canonicalHeaders = `content-type:application/x-amz-json-1.0\nhost:${parsed.host}\nx-amz-date:${amzDate}\nx-amz-target:${amzTarget}\n`;
+  const canonicalHeaders = `content-type:application/x-amz-json-1.0\nhost:${targetUrl.host}\nx-amz-date:${amzDate}\nx-amz-target:${amzTarget}\n`;
   const signedHeaders = "content-type;host;x-amz-date;x-amz-target";
-  const canonicalRequest = ["POST", "/", "", canonicalHeaders, signedHeaders, payloadHash].join("\n");
+  const canonicalRequest = ["POST", targetUrl.pathname, "", canonicalHeaders, signedHeaders, payloadHash].join("\n");
   const scope = `${dateStamp}/${region}/dynamodb/aws4_request`;
   const stringToSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256(canonicalRequest)].join("\n");
 
@@ -196,7 +196,7 @@ export async function fetchDynamoDbConnector(input: ConnectorPayload): Promise<C
   const kSigning = hmac(kService, "aws4_request");
   const signature = crypto.createHmac("sha256", kSigning).update(stringToSign, "utf8").digest("hex");
 
-  const res = await safeFetch(`${endpointBase}/`, {
+  const res = await safeFetch(targetUrl.toString(), {
     method: "POST",
     headers: {
       "Content-Type": "application/x-amz-json-1.0",

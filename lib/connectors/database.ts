@@ -10,6 +10,7 @@ export async function fetchPostgresConnector(input: ConnectorPayload): Promise<C
 
   const maxRows = Math.min(500, input.maxRows || 100);
   const client = new Client(clientConfig);
+  client.on("error", () => {});
 
   await client.connect();
   try {

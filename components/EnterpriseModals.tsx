@@ -86,6 +86,41 @@ const CONNECTOR_FIELDS: Record<ConnectorType, string[]> = {
   rest_api: ["baseUrl", "apiToken", "authHeaderName", "maxRows"],
 };
 
+const INITIAL_CONNECTOR_FORM: Record<string, any> = {
+  url: "",
+  maxPages: 5,
+  repo: "",
+  branch: "main",
+  pathPrefix: "",
+  includeIssues: false,
+  apiToken: "",
+  email: "",
+  baseUrl: "",
+  query: "",
+  spaceKey: "",
+  jql: "ORDER BY updated DESC",
+  projectId: "",
+  teamId: "",
+  channelId: "",
+  bucket: "",
+  prefix: "",
+  region: "us-east-1",
+  accessKeyId: "",
+  secretAccessKey: "",
+  endpoint: "",
+  folderId: "",
+  siteId: "",
+  driveId: "",
+  connectionString: "",
+  sqlQuery: "",
+  maxRows: 100,
+  warehouseId: "",
+  tableName: "",
+  indexName: "",
+  keyPattern: "*",
+  authHeaderName: "Authorization",
+};
+
 export function ConnectorsHubModal({
   isOpen,
   onClose,
@@ -105,40 +140,17 @@ export function ConnectorsHubModal({
   const [runAsync, setRunAsync] = useState(false);
   const [syncing, setSyncing] = useState(false);
 
-  const [form, setForm] = useState<Record<string, any>>({
-    url: "",
-    maxPages: 5,
-    repo: "",
-    branch: "main",
-    pathPrefix: "",
-    includeIssues: false,
-    apiToken: "",
-    email: "",
-    baseUrl: "",
-    query: "",
-    spaceKey: "",
-    jql: "ORDER BY updated DESC",
-    projectId: "",
-    teamId: "",
-    channelId: "",
-    bucket: "",
-    prefix: "",
-    region: "us-east-1",
-    accessKeyId: "",
-    secretAccessKey: "",
-    endpoint: "",
-    folderId: "",
-    siteId: "",
-    driveId: "",
-    connectionString: "",
-    sqlQuery: "",
-    maxRows: 100,
-    warehouseId: "",
-    tableName: "",
-    indexName: "",
-    keyPattern: "*",
-    authHeaderName: "Authorization",
-  });
+  const [form, setForm] = useState<Record<string, any>>({ ...INITIAL_CONNECTOR_FORM });
+
+  const selectConnector = (next: ConnectorType) => {
+    setSelected(next);
+    setForm({ ...INITIAL_CONNECTOR_FORM });
+  };
+
+  const handleClose = () => {
+    setForm({ ...INITIAL_CONNECTOR_FORM });
+    onClose();
+  };
 
   useEffect(() => {
     if (!isOpen) return;
@@ -153,7 +165,10 @@ export function ConnectorsHubModal({
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        setForm({ ...INITIAL_CONNECTOR_FORM });
+        onClose();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -172,7 +187,7 @@ export function ConnectorsHubModal({
   const handleCategoryChange = (cat: "All" | ConnectorMeta["category"]) => {
     setCategory(cat);
     const first = cat === "All" ? catalog[0] : catalog.find(c => c.category === cat);
-    if (first) setSelected(first.type);
+    if (first) selectConnector(first.type);
   };
 
   const handleSync = async (e: React.FormEvent) => {
@@ -212,12 +227,12 @@ export function ConnectorsHubModal({
 
       if (runAsync) {
         onNotify(`Async ingestion job queued (${data.jobId}). Check Audit / API -> Audit & Jobs for progress.`, "info");
-        onClose();
+        handleClose();
         return;
       }
 
       onSyncSuccess(data.indexedFiles || [], data.message || "Connector synced");
-      onClose();
+      handleClose();
     } catch (err: any) {
       onNotify(err?.message || "Connector sync failed", "error");
     } finally {
@@ -231,14 +246,14 @@ export function ConnectorsHubModal({
 
   return (
     <div role="dialog" aria-modal="true" aria-label="Universal Data and Database Hub" className="fixed inset-0 z-[200] flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-slate-950/60" onClick={onClose} />
+      <div className="absolute inset-0 bg-slate-950/60" onClick={handleClose} />
       <div className="relative w-full max-w-3xl max-h-[90vh] flex flex-col bg-white dark:bg-[#06151c] border border-slate-200 dark:border-emerald-500/25 rounded-2xl shadow-xl overflow-hidden">
         <div className="p-6 border-b border-slate-200 dark:border-emerald-500/15 flex items-center justify-between gap-3">
           <div>
             <h3 className="text-lg font-bold tracking-tight text-slate-900 dark:text-emerald-50">Universal Data &amp; DB Hub ({catalog.length || 36})</h3>
             <p className="text-[11px] font-semibold text-slate-600 dark:text-emerald-300/75">SQL, NoSQL, Warehouses, APIs &amp; SaaS • Delta Sync • Tenant &amp; RBAC</p>
           </div>
-          <button type="button" aria-label="Close connectors modal" onClick={onClose} className="min-w-[44px] min-h-[44px] flex items-center justify-center p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:text-emerald-700 hover:bg-slate-100 dark:hover:bg-emerald-500/10">
+          <button type="button" aria-label="Close connectors modal" onClick={handleClose} className="min-w-[44px] min-h-[44px] flex items-center justify-center p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:text-emerald-700 hover:bg-slate-100 dark:hover:bg-emerald-500/10">
             <X size={18} aria-hidden="true" />
           </button>
         </div>
@@ -279,7 +294,7 @@ export function ConnectorsHubModal({
               <button
                 type="button"
                 key={item.type}
-                onClick={() => setSelected(item.type)}
+                onClick={() => selectConnector(item.type)}
                 className={`p-3 rounded-2xl border text-left transition-all ${
                   selected === item.type
                     ? "border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-200"
@@ -369,10 +384,16 @@ export function ConnectorsHubModal({
                 <input type="password" className={inputCls} value={form.apiToken} onChange={e => setForm({ ...form, apiToken: e.target.value })} />
               </div>
               {selected === "confluence" && (
-                <div className="space-y-1">
-                  <label className={labelCls}>Space Key (Optional)</label>
-                  <input className={inputCls} placeholder="ENG" value={form.spaceKey} onChange={e => setForm({ ...form, spaceKey: e.target.value })} />
-                </div>
+                <>
+                  <div className="space-y-1">
+                    <label className={labelCls}>Space Key (Optional)</label>
+                    <input className={inputCls} placeholder="ENG" value={form.spaceKey} onChange={e => setForm({ ...form, spaceKey: e.target.value })} />
+                  </div>
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className={labelCls}>Search Query (Optional)</label>
+                    <input className={inputCls} placeholder="runbook" value={form.query} onChange={e => setForm({ ...form, query: e.target.value })} />
+                  </div>
+                </>
               )}
               {selected === "jira" && (
                 <div className="space-y-1">

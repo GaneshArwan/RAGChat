@@ -201,7 +201,7 @@ export async function rerankDocuments(
     let payload: Record<string, any> = {};
 
     if (provider === "cohere") {
-      endpoint = config.rerankBaseUrl || "https://api.cohere.com/v2/rerank";
+      endpoint = "https://api.cohere.com/v2/rerank";
       if (rerankKey) headers["Authorization"] = `Bearer ${rerankKey}`;
       payload = {
         model: config.rerankModelId || "rerank-english-v3.0",
@@ -210,7 +210,7 @@ export async function rerankDocuments(
         top_n: topN,
       };
     } else if (provider === "voyage") {
-      endpoint = config.rerankBaseUrl || "https://api.voyageai.com/v1/rerank";
+      endpoint = "https://api.voyageai.com/v1/rerank";
       if (rerankKey) headers["Authorization"] = `Bearer ${rerankKey}`;
       payload = {
         model: config.rerankModelId || "rerank-2",
@@ -255,7 +255,7 @@ export async function rerankDocuments(
       : [];
 
     const reranked = items
-      .filter(item => typeof item?.index === "number" && item.index >= 0 && item.index < docs.length)
+      .filter(item => Number.isInteger(item?.index) && item.index >= 0 && item.index < docs.length)
       .slice(0, topN)
       .map(item => docs[item.index]);
 

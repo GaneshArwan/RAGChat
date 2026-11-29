@@ -11,14 +11,19 @@ export async function fetchMysqlConnector(input: ConnectorPayload): Promise<Conn
 
   const maxRows = Math.min(500, input.maxRows || 100);
   const conn = await mysql.createConnection(mysqlConfig);
+  conn.on("error", () => {});
 
   try {
-    await conn.query("START TRANSACTION READ ONLY");
+    await conn.query({ sql: "START TRANSACTION READ ONLY", timeout: 10000 });
     const docs: ConnectorDocument[] = [];
 
     if (input.sqlQuery?.trim()) {
       const safeSql = assertReadOnlySelect(input.sqlQuery);
-      const [rows, fields] = await conn.query(`SELECT * FROM (\n${safeSql}\n) AS _rag_sub LIMIT ?`, [maxRows]);
+      const [rows, fields] = await conn.query({
+        sql: `SELECT * FROM (\n${safeSql}\n) AS _rag_sub LIMIT ?`,
+        values: [maxRows],
+        timeout: 10000,
+      });
       const list = Array.isArray(rows) ? rows : [];
       const cols = Array.isArray(fields) ? fields.map((f: any) => f.name) : Object.keys(list[0] || {});
       const lines = list.map((r: any, i: number) => `Row ${i + 1}: ${cols.map(c => `${c}=${JSON.stringify(r[c])}`).join(" | ")}`);
@@ -31,16 +36,21 @@ export async function fetchMysqlConnector(input: ConnectorPayload): Promise<Conn
       let tables = input.tables || [];
       const dbName = parsed.pathname.replace(/^\//, "");
       if (tables.length === 0) {
-        const [tblRows] = await conn.query(
-          "SELECT table_name FROM information_schema.tables WHERE table_schema = COALESCE(NULLIF(?, ''), DATABASE()) AND table_type = 'BASE TABLE' LIMIT 10",
-          [dbName]
-        );
+        const [tblRows] = await conn.query({
+          sql: "SELECT table_name FROM information_schema.tables WHERE table_schema = COALESCE(NULLIF(?, ''), DATABASE()) AND table_type = 'BASE TABLE' LIMIT 10",
+          values: [dbName],
+          timeout: 10000,
+        });
         tables = (Array.isArray(tblRows) ? tblRows : []).map((r: any) => String(r.table_name || r.TABLE_NAME));
       }
 
       for (const tbl of tables.slice(0, 10)) {
         if (!/^[a-zA-Z0-9_]+$/.test(tbl)) continue;
-        const [rows, fields] = await conn.query(`SELECT * FROM \`${tbl}\` LIMIT ?`, [maxRows]);
+        const [rows, fields] = await conn.query({
+          sql: `SELECT * FROM \`${tbl}\` LIMIT ?`,
+          values: [maxRows],
+          timeout: 10000,
+        });
         const list = Array.isArray(rows) ? rows : [];
         const cols = Array.isArray(fields) ? fields.map((f: any) => f.name) : Object.keys(list[0] || {});
         const lines = list.map((r: any, i: number) => `Row ${i + 1}: ${cols.map(c => `${c}=${JSON.stringify(r[c])}`).join(" | ")}`);
@@ -52,7 +62,7 @@ export async function fetchMysqlConnector(input: ConnectorPayload): Promise<Conn
       }
     }
 
-    await conn.query("COMMIT");
+    await conn.query({ sql: "COMMIT", timeout: 10000 });
     if (docs.length === 0) throw new Error("No MySQL tables or rows returned");
     return docs;
   } catch (err) {

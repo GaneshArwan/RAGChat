@@ -418,8 +418,11 @@ export default function RAGChatPage() {
       apiKey: "",
       modelId: "",
       baseUrl: "",
-      ...(provider === "anthropic" && prev.embeddingProvider !== "custom"
+      ...(prev.embeddingProvider && prev.embeddingProvider !== "custom" && prev.embeddingProvider !== provider
         ? { embeddingKeySource: "custom" as const }
+        : {}),
+      ...(provider === "custom" && prev.useReranking && prev.rerankProvider && !["default", "custom"].includes(prev.rerankProvider) && (prev.rerankKeySource || "main") === "main"
+        ? { rerankKeySource: "custom" as const }
         : {}),
     }));
   };
@@ -694,7 +697,12 @@ export default function RAGChatPage() {
                       <label htmlFor="cfg-embed-provider" className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide px-1">Embedding Provider</label>
                       <select id="cfg-embed-provider" className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 hover:border-emerald-600/50 transition-colors", fieldErr(!config.embeddingProvider))} value={config.embeddingProvider || ""} onChange={(e) => {
                         const prov = e.target.value as any;
-                        setConfig({...config, embeddingProvider: prov, embeddingModelId: ""});
+                        setConfig({
+                          ...config,
+                          embeddingProvider: prov,
+                          embeddingModelId: "",
+                          ...(prov !== "custom" && prov !== config.provider ? { embeddingKeySource: "custom" as const } : {}),
+                        });
                       }}>
                         <option value="" disabled hidden>Please Select Embedding Provider</option>
                         <option value="gemini">Google Gemini</option>
@@ -721,7 +729,7 @@ export default function RAGChatPage() {
                           <div className="space-y-3 pt-1">
                              <div className="flex items-center justify-between px-1">
                                 <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide">Embedding Key</label>
-                                <div className="flex bg-slate-100 dark:bg-emerald-900/40 p-0.5 rounded-lg border border-slate-200 dark:border-emerald-500/20">
+                                <div className={cn("flex bg-slate-100 dark:bg-emerald-900/40 p-0.5 rounded-lg border border-slate-200 dark:border-emerald-500/20", fieldErr((config.embeddingKeySource || "main") === "main" && (config.provider !== config.embeddingProvider || !config.apiKey)))}>
                                   {["main", "custom"].map((s) => (
                                     <button type="button" key={s} onClick={() => setConfig({...config, embeddingKeySource: s as any})} className={cn("px-2.5 py-1 text-[9px] font-bold uppercase rounded-md transition-colors", (config.embeddingKeySource || "main") === s ? "bg-emerald-600 text-white" : "text-slate-600 dark:text-emerald-300 hover:text-emerald-700")}>
                                       {s === "main" ? "Use Main" : "Key"}
@@ -766,7 +774,15 @@ export default function RAGChatPage() {
                             <label className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 uppercase px-1 tracking-wide">Rerank Provider</label>
                             <select className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600", fieldErr(config.useReranking && !config.rerankProvider))} value={config.rerankProvider || ""} onChange={(e) => {
                               const prov = e.target.value as any;
-                              setConfig({...config, rerankProvider: prov, rerankModelId: ""});
+                              setConfig({
+                                ...config,
+                                rerankProvider: prov,
+                                rerankModelId: "",
+                                rerankBaseUrl: "",
+                                ...((prov === "cohere" || prov === "voyage") && (config.rerankKeySource || "main") === "main" && (!config.apiKey || config.provider === "custom")
+                                  ? { rerankKeySource: "custom" as const }
+                                  : {}),
+                              });
                             }}>
                               <option value="" disabled hidden>Please Select Rerank Provider</option>
                               <option value="default">Default (Smart Fallback)</option>
@@ -793,7 +809,7 @@ export default function RAGChatPage() {
                               <div className="space-y-3 pt-1">
                                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
                                    <label className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 uppercase tracking-wide">Rerank Key</label>
-                                   <div className="flex bg-white dark:bg-emerald-900/40 p-0.5 rounded-lg border border-slate-200 dark:border-emerald-500/20">
+                                   <div className={cn("flex bg-white dark:bg-emerald-900/40 p-0.5 rounded-lg border border-slate-200 dark:border-emerald-500/20", fieldErr(((config.rerankKeySource || "main") === "main" && !config.apiKey) || (config.rerankKeySource === "embedding" && !(config.embeddingKeySource === "main" ? config.apiKey : config.embeddingApiKey))))}>
                                      {["main", "embedding", "custom"].map((s) => (
                                        <button type="button" key={s} onClick={() => setConfig({...config, rerankKeySource: s as any})} className={cn("px-2 py-1 text-[8px] font-bold uppercase rounded-md transition-colors", (config.rerankKeySource || "main") === s ? "bg-emerald-600 text-white" : "text-slate-600 dark:text-emerald-300 hover:text-emerald-700")}>
                                          {s.toUpperCase()}

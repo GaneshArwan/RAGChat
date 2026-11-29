@@ -38,13 +38,12 @@ export function computeRecallAtK(
   expectedFilename?: string
 ): number {
   if (retrievedDocs.length === 0) return 0;
-  if (expectedFilename && retrievedDocs.some(d => d.filename === expectedFilename)) {
-    if (expectedKeywords.length === 0) return 1;
-  }
-  if (expectedKeywords.length === 0) {
-    return expectedFilename ? (retrievedDocs.some(d => d.filename === expectedFilename) ? 1 : 0) : 1;
-  }
-  const combined = retrievedDocs.map(d => d.content.toLowerCase()).join(" ");
+  const scopedDocs = expectedFilename
+    ? retrievedDocs.filter(d => d.filename === expectedFilename)
+    : retrievedDocs;
+  if (scopedDocs.length === 0) return 0;
+  if (expectedKeywords.length === 0) return 1;
+  const combined = scopedDocs.map(d => d.content.toLowerCase()).join(" ");
   const matched = expectedKeywords.filter(kw => combined.includes(kw.toLowerCase())).length;
   return Number((matched / expectedKeywords.length).toFixed(2));
 }

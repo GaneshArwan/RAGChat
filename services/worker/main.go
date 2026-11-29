@@ -73,7 +73,7 @@ type BM25Response struct {
 
 var (
 	emailRe    = regexp.MustCompile(`[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}`)
-	phoneRe    = regexp.MustCompile(`\b(?:\+?1[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?)\d{3}[-.\s]?\d{4}\b`)
+	phoneRe    = regexp.MustCompile(`(?:\+\d{1,3}[\s.-])?(?:\(\d{3}\)[\s.-]?|\b\d{3}[\s.-])\d{3}[\s.-]\d{4}\b`)
 	ssnRe      = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
 	ccRe       = regexp.MustCompile(`\b\d(?:[ -]?\d){12,15}\b`)
 	apiKeyRe   = regexp.MustCompile(`(sk-[a-zA-Z0-9_-]{20,})|(AIza[a-zA-Z0-9_-]{35})`)

@@ -71,7 +71,7 @@ export function verifySessionJwt(token: string, secret: string): JwtClaims | nul
     }
     return {
       sub: String(claims.sub || "anonymous"),
-      tenantId: String(claims.tenantId || "default").replace(/[^a-zA-Z0-9_-]/g, "") || "default",
+      tenantId: String(claims.tenantId || "default").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64) || "default",
       roles: normalizeRoles(claims.roles),
       iat: Number(claims.iat || 0),
       exp: claims.exp,
@@ -109,7 +109,7 @@ export function resolveAuthContext(
   }
 
   return {
-    tenantId: (clientTenantId || "default").replace(/[^a-zA-Z0-9_-]/g, "") || "default",
+    tenantId: (typeof clientTenantId === "string" ? clientTenantId : "default").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64) || "default",
     roles: normalizeRoles(clientRoles),
     subject: "byok-user",
     authMode: "byok-dev",
