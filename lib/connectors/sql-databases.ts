@@ -1,6 +1,6 @@
 import mysql from "mysql2/promise";
 import { canUseServerEnvCreds, isSafeHost } from "../config";
-import { assertReadOnlySelect, assertSafeHostDns, ConnectorDocument, ConnectorPayload, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { assertReadOnlySelect, assertSafeHostDns, ConnectorDocument, ConnectorPayload, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchMysqlConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const connStr = input.connectionString?.trim() || process.env.MYSQL_URL || "";
@@ -91,7 +91,7 @@ export async function fetchClickHouseConnector(input: ConnectorPayload): Promise
 
   const res = await safeFetch(queryUrl, { headers });
   if (!res.ok) throw new Error(`ClickHouse HTTP failed (${res.status})`);
-  const text = (await res.text()).trim();
+  const text = (await readResponseTextBounded(res, 2 * 1024 * 1024)).trim();
   if (!text) throw new Error("ClickHouse query returned 0 rows");
 
   const lines = text.split(/\r?\n/).slice(0, input.maxRows || 200).map((line, i) => `Row ${i + 1}: ${line}`);

@@ -1,7 +1,4 @@
-import { GoogleGenerativeAI } from "@google/generative-ai";
-import OpenAI from "openai";
-import Anthropic from "@anthropic-ai/sdk";
-import { AppConfig, validateSafeUrl, isSafeHost } from "./config";
+import { validateSafeUrl, isSafeHost } from "./config";
 
 export { validateSafeUrl, isSafeHost };
 
@@ -40,44 +37,4 @@ export function getClientIp(req: Request): string {
     }
   }
   return "anonymous";
-}
-
-export async function validateApiKey(config: AppConfig): Promise<boolean> {
-  try {
-    switch (config.provider) {
-      case "gemini": {
-        if (!config.apiKey) return false;
-        const genAI = new GoogleGenerativeAI(config.apiKey);
-        const model = genAI.getGenerativeModel({ model: config.modelId || "gemini-2.5-flash" });
-        await model.generateContent({ contents: [{ role: "user", parts: [{ text: "hi" }] }] });
-        return true;
-      }
-      case "openai": {
-        if (!config.apiKey) return false;
-        const openai = new OpenAI({ apiKey: config.apiKey });
-        await openai.models.list();
-        return true;
-      }
-      case "anthropic": {
-        if (!config.apiKey) return false;
-        const anthropic = new Anthropic({ apiKey: config.apiKey });
-        await anthropic.messages.create({
-          model: config.modelId || "claude-sonnet-4-5",
-          max_tokens: 1,
-          messages: [{ role: "user", content: "hi" }],
-        });
-        return true;
-      }
-      case "custom": {
-        if (!config.baseUrl || !validateSafeUrl(config.baseUrl)) return false;
-        const res = await fetch(`${config.baseUrl}/models`);
-        return res.ok;
-      }
-      default:
-        return false;
-    }
-  } catch (error: any) {
-    console.error(`Validation failed for ${config.provider}:`, sanitizeLog(error.message || "Unknown error"));
-    return false;
-  }
 }

@@ -68,7 +68,8 @@ export async function fetchS3Connector(input: ConnectorPayload): Promise<Connect
   if (bucket && !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) {
     throw new Error("Invalid S3 bucket name");
   }
-  if (!/^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(region)) {
+  const hasCustomEndpoint = Boolean(input.endpoint?.trim());
+  if (hasCustomEndpoint ? !/^[a-z0-9-]{1,32}$/.test(region) : !/^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(region)) {
     throw new Error("Invalid AWS region format");
   }
   const allowEnvAws = canUseServerEnvCreds(input.endpoint, process.env.S3_ENDPOINT);

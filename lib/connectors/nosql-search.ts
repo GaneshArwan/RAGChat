@@ -149,7 +149,8 @@ export async function fetchFirestoreConnector(input: ConnectorPayload): Promise<
 export async function fetchDynamoDbConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const tableName = input.tableName?.trim();
   const region = input.region?.trim() || process.env.AWS_REGION || "us-east-1";
-  if (!/^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(region)) {
+  const hasCustomEndpoint = Boolean(input.endpoint?.trim());
+  if (hasCustomEndpoint ? !/^[a-z0-9-]{1,32}$/.test(region) : !/^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(region)) {
     throw new Error("Invalid AWS region format");
   }
   const allowEnvAws = canUseServerEnvCreds(input.endpoint, process.env.DYNAMODB_ENDPOINT);

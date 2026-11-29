@@ -157,6 +157,13 @@ export async function readResponseTextBounded(
   return Buffer.concat(chunks, total).toString("utf8");
 }
 
+export async function readResponseJsonBounded(
+  res: Response,
+  maxBytes: number = 2 * 1024 * 1024
+): Promise<any> {
+  return JSON.parse(await readResponseTextBounded(res, maxBytes));
+}
+
 /**
  * SSRF-guarded fetch wrapper with strict timeout, DNS validation, and manual redirect checks.
  */

@@ -35,7 +35,8 @@ export async function fetchGitHubConnector(input: ConnectorPayload): Promise<Con
 
   const docs: ConnectorDocument[] = [];
   for (const item of candidates) {
-    const fileUrl = `https://api.github.com/repos/${repo}/contents/${item.path}?ref=${encodeURIComponent(branch)}`;
+    const encodedPath = item.path.split("/").map(encodeURIComponent).join("/");
+    const fileUrl = `https://api.github.com/repos/${repo}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`;
     const fileRes = await safeFetch(fileUrl, { headers });
     if (!fileRes.ok) continue;
     const fileJson = await fileRes.json();
