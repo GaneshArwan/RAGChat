@@ -1,4 +1,4 @@
-import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, encodePathSegment, parseCsv, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, drainResponse, encodePathSegment, parseCsv, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchGmailConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const token = input.apiToken?.trim() || process.env.GMAIL_ACCESS_TOKEN || process.env.GOOGLE_DRIVE_ACCESS_TOKEN || "";
@@ -10,7 +10,10 @@ export async function fetchGmailConnector(input: ConnectorPayload): Promise<Conn
     `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${q}&maxResults=15`,
     { headers }
   );
-  if (!listRes.ok) throw new Error(`Gmail API failed (${listRes.status})`);
+  if (!listRes.ok) {
+    await drainResponse(listRes);
+    throw new Error(`Gmail API failed (${listRes.status})`);
+  }
 
   const listData = await readResponseJsonBounded(listRes, 2 * 1024 * 1024);
   const messages = Array.isArray(listData?.messages) ? listData.messages : [];
@@ -21,7 +24,10 @@ export async function fetchGmailConnector(input: ConnectorPayload): Promise<Conn
       `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodePathSegment(String(m.id || ""), "Gmail message id")}?format=full`,
       { headers }
     );
-    if (!msgRes.ok) continue;
+    if (!msgRes.ok) {
+      await drainResponse(msgRes);
+      continue;
+    }
     const msg = await readResponseJsonBounded(msgRes, 2 * 1024 * 1024);
     const hdrs: Array<{ name: string; value: string }> = msg?.payload?.headers || [];
     const subject = hdrs.find(h => h.name === "Subject")?.value || "(No Subject)";
@@ -56,7 +62,10 @@ export async function fetchGoogleSheetsConnector(input: ConnectorPayload): Promi
     `https://sheets.googleapis.com/v4/spreadsheets/${encodePathSegment(spreadsheetId, "Google Sheet ID")}/values/${encodePathSegment(range, "Sheet range")}`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
-  if (!res.ok) throw new Error(`Google Sheets API failed (${res.status})`);
+  if (!res.ok) {
+    await drainResponse(res);
+    throw new Error(`Google Sheets API failed (${res.status})`);
+  }
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const values: any[][] = Array.isArray(data?.values) ? data.values : [];
   if (values.length === 0) throw new Error("Spreadsheet range returned no rows");
@@ -87,7 +96,10 @@ export async function fetchBigQueryConnector(input: ConnectorPayload): Promise<C
       }),
     }
   );
-  if (!res.ok) throw new Error(`BigQuery API failed (${res.status})`);
+  if (!res.ok) {
+    await drainResponse(res);
+    throw new Error(`BigQuery API failed (${res.status})`);
+  }
 
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const fields: string[] = (data?.schema?.fields || []).map((f: any) => f.name);
@@ -117,7 +129,10 @@ export async function fetchGcsConnector(input: ConnectorPayload): Promise<Connec
     `https://storage.googleapis.com/storage/v1/b/${encodePathSegment(bucket, "GCS bucket")}/o?maxResults=20${prefix}`,
     { headers }
   );
-  if (!listRes.ok) throw new Error(`GCS list failed (${listRes.status})`);
+  if (!listRes.ok) {
+    await drainResponse(listRes);
+    throw new Error(`GCS list failed (${listRes.status})`);
+  }
 
   const data = await readResponseJsonBounded(listRes, 2 * 1024 * 1024);
   const items = (Array.isArray(data?.items) ? data.items : [])
@@ -130,7 +145,10 @@ export async function fetchGcsConnector(input: ConnectorPayload): Promise<Connec
       `https://storage.googleapis.com/storage/v1/b/${encodePathSegment(bucket, "GCS bucket")}/o/${encodePathSegment(String(it.name || ""), "GCS object")}?alt=media`,
       { headers }
     );
-    if (!objRes.ok) continue;
+    if (!objRes.ok) {
+      await drainResponse(objRes);
+      continue;
+    }
     const raw = await readResponseTextBounded(objRes, 2 * 1024 * 1024);
     const content = it.name.toLowerCase().endsWith(".csv") ? parseCsv(raw) : raw;
     if (!content.trim()) continue;

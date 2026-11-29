@@ -146,3 +146,21 @@ func TestSplitChunksClampsTinyChunkSizeAndMaxChunks(t *testing.T) {
 		t.Fatalf("expected clamped chunk size 100 to cap at %d chunks, got %d", maxChunksPerDoc, len(chunks))
 	}
 }
+
+func TestRedactPIIApiKeysAndAmexAndMaxBytes413(t *testing.T) {
+	redacted, count := redactPII("Key sk-abcdefghijklmnopqrstuvwxyz1234 and card 3782 822463 10005")
+	if count != 2 {
+		t.Fatalf("expected 2 redactions, got %d (%s)", count, redacted)
+	}
+	if !strings.Contains(redacted, "[REDACTED_KEY]") || !strings.Contains(redacted, "[REDACTED_CARD]") {
+		t.Fatalf("expected key and card redaction, got %s", redacted)
+	}
+
+	oversized := `{"documents":[{"filename":"a.txt","content":"` + strings.Repeat("x", (16<<20)+1024) + `"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/process", strings.NewReader(oversized))
+	rec := httptest.NewRecorder()
+	newRouter().ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for >16MB body, got %d", rec.Code)
+	}
+}

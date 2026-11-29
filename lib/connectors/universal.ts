@@ -1,4 +1,4 @@
-import { ConnectorDocument, ConnectorPayload, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { ConnectorDocument, ConnectorPayload, drainResponse, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 const FORBIDDEN_CUSTOM_HEADERS = new Set([
   "host",
@@ -99,7 +99,10 @@ export async function fetchGraphqlConnector(input: ConnectorPayload): Promise<Co
     headers,
     body: JSON.stringify({ query }),
   });
-  if (!res.ok) throw new Error(`GraphQL endpoint failed (${res.status})`);
+  if (!res.ok) {
+    await drainResponse(res);
+    throw new Error(`GraphQL endpoint failed (${res.status})`);
+  }
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   if (data?.errors && !data?.data) {
     throw new Error(`GraphQL returned errors: ${JSON.stringify(data.errors)}`);
@@ -125,7 +128,10 @@ export async function fetchRestApiConnector(input: ConnectorPayload): Promise<Co
   }
 
   const res = await safeFetch(endpoint, { method: "GET", headers });
-  if (!res.ok) throw new Error(`REST API failed (${res.status})`);
+  if (!res.ok) {
+    await drainResponse(res);
+    throw new Error(`REST API failed (${res.status})`);
+  }
   const raw = await readResponseTextBounded(res, 2 * 1024 * 1024);
   let formatted = raw;
   try {

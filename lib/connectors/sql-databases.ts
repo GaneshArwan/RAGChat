@@ -1,6 +1,6 @@
 import mysql from "mysql2/promise";
 import { canUseServerEnvCreds } from "../config";
-import { assertReadOnlySelect, buildMysqlClientConfig, ConnectorDocument, ConnectorPayload, normalizeCleanBaseUrl, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { assertReadOnlySelect, buildMysqlClientConfig, ConnectorDocument, ConnectorPayload, drainResponse, normalizeCleanBaseUrl, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchMysqlConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const connStr = input.connectionString?.trim() || process.env.MYSQL_URL || "";
@@ -82,7 +82,10 @@ export async function fetchClickHouseConnector(input: ConnectorPayload): Promise
   }
 
   const res = await safeFetch(queryUrl, { headers });
-  if (!res.ok) throw new Error(`ClickHouse HTTP failed (${res.status})`);
+  if (!res.ok) {
+    await drainResponse(res);
+    throw new Error(`ClickHouse HTTP failed (${res.status})`);
+  }
   const text = (await readResponseTextBounded(res, 2 * 1024 * 1024)).trim();
   if (!text) throw new Error("ClickHouse query returned 0 rows");
 
@@ -97,8 +100,9 @@ export async function fetchClickHouseConnector(input: ConnectorPayload): Promise
 export async function fetchDatabricksConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const envBase = process.env.DATABRICKS_HOST || "";
   const baseUrl = normalizeCleanBaseUrl(input.baseUrl?.trim() || envBase, "Databricks Host URL");
-  const token = input.apiToken?.trim() || (canUseServerEnvCreds(input.baseUrl, envBase) ? process.env.DATABRICKS_TOKEN || "" : "");
-  const warehouseId = input.warehouseId?.trim() || process.env.DATABRICKS_WAREHOUSE_ID || "";
+  const allowEnv = canUseServerEnvCreds(input.baseUrl, envBase);
+  const token = input.apiToken?.trim() || (allowEnv ? process.env.DATABRICKS_TOKEN || "" : "");
+  const warehouseId = input.warehouseId?.trim() || (allowEnv ? process.env.DATABRICKS_WAREHOUSE_ID || "" : "");
   if (!baseUrl || !token || !warehouseId) {
     throw new Error("Databricks Workspace URL, Token, and SQL Warehouse ID are required");
   }
@@ -121,7 +125,10 @@ export async function fetchDatabricksConnector(input: ConnectorPayload): Promise
       format: "JSON_ARRAY",
     }),
   });
-  if (!res.ok) throw new Error(`Databricks SQL API failed (${res.status})`);
+  if (!res.ok) {
+    await drainResponse(res);
+    throw new Error(`Databricks SQL API failed (${res.status})`);
+  }
 
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const cols: string[] = (data?.manifest?.schema?.columns || []).map((c: any) => c.name);
@@ -157,7 +164,10 @@ export async function fetchTursoConnector(input: ConnectorPayload): Promise<Conn
       ],
     }),
   });
-  if (!res.ok) throw new Error(`Turso HTTP API failed (${res.status})`);
+  if (!res.ok) {
+    await drainResponse(res);
+    throw new Error(`Turso HTTP API failed (${res.status})`);
+  }
 
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const execResult = data?.results?.[0]?.response?.result;

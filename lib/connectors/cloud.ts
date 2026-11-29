@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { canUseServerEnvCreds } from "../config";
-import { ConnectorDocument, ConnectorPayload, encodePathSegment, encodePathSegments, normalizeCleanBaseUrl, parseCsv, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { ConnectorDocument, ConnectorPayload, drainResponse, encodePathSegment, encodePathSegments, normalizeCleanBaseUrl, parseCsv, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 const TEXT_EXTENSIONS = /\.(txt|md|mdx|csv|json|ts|tsx|js|jsx|py|sql|yml|yaml|xml|log)$/i;
 
@@ -68,15 +68,16 @@ export async function fetchS3Connector(input: ConnectorPayload): Promise<Connect
   if (bucket && !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) {
     throw new Error("Invalid S3 bucket name");
   }
-  const hasCustomEndpoint = Boolean(input.endpoint?.trim());
+  const rawEndpoint = input.endpoint?.trim() || process.env.S3_ENDPOINT?.trim() || "";
+  const hasCustomEndpoint = Boolean(rawEndpoint);
   if (hasCustomEndpoint ? !/^[a-z0-9-]{1,32}$/.test(region) : !/^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(region)) {
     throw new Error("Invalid AWS region format");
   }
   const allowEnvAws = canUseServerEnvCreds(input.endpoint, process.env.S3_ENDPOINT);
   const accessKeyId = input.accessKeyId?.trim() || (allowEnvAws ? process.env.AWS_ACCESS_KEY_ID || "" : "");
   const secretAccessKey = input.secretAccessKey?.trim() || (allowEnvAws ? process.env.AWS_SECRET_ACCESS_KEY || "" : "");
-  const cleanEndpoint = input.endpoint?.trim()
-    ? normalizeCleanBaseUrl(input.endpoint, "S3 Endpoint URL")
+  const cleanEndpoint = rawEndpoint
+    ? normalizeCleanBaseUrl(rawEndpoint, "S3 Endpoint URL")
     : "";
   let endpointBase = cleanEndpoint || `https://${bucket}.s3.${region}.amazonaws.com`;
   if (cleanEndpoint && bucket) {
@@ -99,7 +100,10 @@ export async function fetchS3Connector(input: ConnectorPayload): Promise<Connect
   const listRes = await safeFetch(listUrl.toString(), {
     headers: buildAwsHeaders("GET", listUrl.toString(), region, accessKeyId, secretAccessKey),
   });
-  if (!listRes.ok) throw new Error(`S3 ListObjectsV2 failed (${listRes.status})`);
+  if (!listRes.ok) {
+    await drainResponse(listRes);
+    throw new Error(`S3 ListObjectsV2 failed (${listRes.status})`);
+  }
 
   const xml = await readResponseTextBounded(listRes, 2 * 1024 * 1024);
   const keys = Array.from(xml.matchAll(/<Key>([^<]+)<\/Key>/g))
@@ -119,7 +123,10 @@ export async function fetchS3Connector(input: ConnectorPayload): Promise<Connect
     const objRes = await safeFetch(objUrl, {
       headers: buildAwsHeaders("GET", objUrl, region, accessKeyId, secretAccessKey),
     });
-    if (!objRes.ok) continue;
+    if (!objRes.ok) {
+      await drainResponse(objRes);
+      continue;
+    }
     const raw = await readResponseTextBounded(objRes, 2 * 1024 * 1024);
     const content = key.toLowerCase().endsWith(".csv") ? parseCsv(raw) : raw;
     if (!content.trim()) continue;
@@ -153,7 +160,10 @@ export async function fetchGoogleDriveConnector(input: ConnectorPayload): Promis
     `https://www.googleapis.com/drive/v3/files?q=${q}&pageSize=20&fields=files(id,name,mimeType)`,
     { headers }
   );
-  if (!listRes.ok) throw new Error(`Google Drive API failed (${listRes.status})`);
+  if (!listRes.ok) {
+    await drainResponse(listRes);
+    throw new Error(`Google Drive API failed (${listRes.status})`);
+  }
 
   const data = await readResponseJsonBounded(listRes, 2 * 1024 * 1024);
   const files = Array.isArray(data?.files) ? data.files : [];
@@ -167,12 +177,14 @@ export async function fetchGoogleDriveConnector(input: ConnectorPayload): Promis
         { headers }
       );
       if (expRes.ok) text = await readResponseTextBounded(expRes, 2 * 1024 * 1024);
+      else await drainResponse(expRes);
     } else if (f.mimeType?.startsWith("text/") || f.mimeType === "application/json") {
       const dlRes = await safeFetch(
         `https://www.googleapis.com/drive/v3/files/${encodePathSegment(String(f.id || ""), "Google Drive file ID")}?alt=media`,
         { headers }
       );
       if (dlRes.ok) text = await readResponseTextBounded(dlRes, 2 * 1024 * 1024);
+      else await drainResponse(dlRes);
     }
 
     if (!text.trim()) continue;
@@ -200,7 +212,10 @@ export async function fetchSharePointConnector(input: ConnectorPayload): Promise
   }
 
   const res = await safeFetch(listEndpoint, { headers });
-  if (!res.ok) throw new Error(`Microsoft Graph API failed (${res.status})`);
+  if (!res.ok) {
+    await drainResponse(res);
+    throw new Error(`Microsoft Graph API failed (${res.status})`);
+  }
 
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const items = (Array.isArray(data?.value) ? data.value : []).filter(
@@ -212,7 +227,10 @@ export async function fetchSharePointConnector(input: ConnectorPayload): Promise
     const dlUrl = item["@microsoft.graph.downloadUrl"];
     if (!dlUrl) continue;
     const dlRes = await safeFetch(dlUrl);
-    if (!dlRes.ok) continue;
+    if (!dlRes.ok) {
+      await drainResponse(dlRes);
+      continue;
+    }
     const text = await readResponseTextBounded(dlRes, 2 * 1024 * 1024);
     if (!text.trim()) continue;
 

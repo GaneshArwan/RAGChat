@@ -1,5 +1,5 @@
 import { canUseServerEnvCreds } from "../config";
-import { ConnectorDocument, ConnectorPayload, encodePathSegment, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { ConnectorDocument, ConnectorPayload, drainResponse, encodePathSegment, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 function extractAdfText(node: any): string {
   if (!node) return "";
@@ -35,12 +35,16 @@ export async function fetchJiraConnector(input: ConnectorPayload): Promise<Conne
     { headers }
   );
   if (res.status === 404 || res.status === 410) {
+    await drainResponse(res);
     res = await safeFetch(
       `${baseUrl}/rest/api/3/search?jql=${encodeURIComponent(jql)}&maxResults=25&fields=${fields}`,
       { headers }
     );
   }
-  if (!res.ok) throw new Error(`Jira API failed (${res.status})`);
+  if (!res.ok) {
+    await drainResponse(res);
+    throw new Error(`Jira API failed (${res.status})`);
+  }
 
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const issues = Array.isArray(data?.issues) ? data.issues : [];
@@ -84,7 +88,10 @@ export async function fetchAsanaConnector(input: ConnectorPayload): Promise<Conn
     `https://app.asana.com/api/1.0/projects/${encodePathSegment(projectId, "Asana projectId")}/tasks?opt_fields=${fields}&limit=50`,
     { headers }
   );
-  if (!res.ok) throw new Error(`Asana API failed (${res.status})`);
+  if (!res.ok) {
+    await drainResponse(res);
+    throw new Error(`Asana API failed (${res.status})`);
+  }
 
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const tasks = Array.isArray(data?.data) ? data.data : [];
@@ -127,7 +134,10 @@ export async function fetchLinearConnector(input: ConnectorPayload): Promise<Con
     },
     body: JSON.stringify(teamKey ? { query, variables: { teamKey } } : { query }),
   });
-  if (!res.ok) throw new Error(`Linear API failed (${res.status})`);
+  if (!res.ok) {
+    await drainResponse(res);
+    throw new Error(`Linear API failed (${res.status})`);
+  }
 
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const nodes = data?.data?.issues?.nodes || [];
@@ -160,7 +170,10 @@ export async function fetchSlackConnector(input: ConnectorPayload): Promise<Conn
     `https://slack.com/api/conversations.history?channel=${encodeURIComponent(channelId)}&limit=100`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
-  if (!res.ok) throw new Error(`Slack API failed (${res.status})`);
+  if (!res.ok) {
+    await drainResponse(res);
+    throw new Error(`Slack API failed (${res.status})`);
+  }
 
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   if (!data?.ok) throw new Error(`Slack error: ${data?.error || "Unknown error"}`);
@@ -177,6 +190,8 @@ export async function fetchSlackConnector(input: ConnectorPayload): Promise<Conn
       return `[${ts}] ${m.user || m.bot_id || "user"}: ${m.text}`;
     })
     .join("\n");
+
+  if (!formatted) throw new Error("No text messages found in Slack channel");
 
   return [{
     sourceName: sanitizeConnectorSourceName(`slack_${channelId}.txt`),

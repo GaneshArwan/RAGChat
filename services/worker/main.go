@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -74,7 +75,8 @@ var (
 	emailRe    = regexp.MustCompile(`[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}`)
 	phoneRe    = regexp.MustCompile(`\b(?:\+?1[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?)\d{3}[-.\s]?\d{4}\b`)
 	ssnRe      = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
-	ccRe       = regexp.MustCompile(`\b(?:\d{4}[-\s]?){3}\d{4}\b`)
+	ccRe       = regexp.MustCompile(`\b\d(?:[ -]?\d){12,15}\b`)
+	apiKeyRe   = regexp.MustCompile(`(sk-[a-zA-Z0-9_-]{20,})|(AIza[a-zA-Z0-9_-]{35})`)
 	headingRe  = regexp.MustCompile(`(?m)^#{1,4}\s+(.+)$`)
 	tokenRe    = regexp.MustCompile(`[a-z0-9_-]+`)
 	stopTokens = map[string]bool{
@@ -96,6 +98,7 @@ func redactPII(text string) (string, int) {
 	out = replaceCount(ssnRe, "[REDACTED_SSN]", out)
 	out = replaceCount(ccRe, "[REDACTED_CARD]", out)
 	out = replaceCount(phoneRe, "[REDACTED_PHONE]", out)
+	out = replaceCount(apiKeyRe, "[REDACTED_KEY]", out)
 	return out, count
 }
 
@@ -338,6 +341,11 @@ func newRouter() http.Handler {
 		r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
 		var req ProcessRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+				return
+			}
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 			return
 		}
@@ -352,6 +360,11 @@ func newRouter() http.Handler {
 		r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
 		var req BM25Request
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+				return
+			}
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 			return
 		}

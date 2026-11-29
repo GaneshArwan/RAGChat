@@ -28,6 +28,7 @@ const universal = require("../.tmp-test/lib/connectors/universal.js");
 const cloud = require("../.tmp-test/lib/connectors/cloud.js");
 const nosqlSearch = require("../.tmp-test/lib/connectors/nosql-search.js");
 const work = require("../.tmp-test/lib/connectors/work.js");
+const sqlDatabases = require("../.tmp-test/lib/connectors/sql-databases.js");
 
 test("validation: filename safety and secret/password redaction", () => {
   assert.equal(validation.isSafeFilename("Quarterly Report (2026).pdf"), true);
@@ -852,9 +853,11 @@ test("loop sweep 7 hardening: usesServerConnectorEnv and Chroma collection namin
     connectorTypes.usesServerConnectorEnv({ type: "s3", bucket: "b", endpoint: "https://s3.example", accessKeyId: "k", secretAccessKey: "s" }),
     false
   );
-  assert.equal(connectorTypes.usesServerConnectorEnv({ type: "salesforce", baseUrl: "https://sf.example" }), true);
+  assert.equal(connectorTypes.usesServerConnectorEnv({ type: "salesforce" }), true);
+  assert.equal(connectorTypes.usesServerConnectorEnv({ type: "salesforce", baseUrl: "https://sf.example" }), false);
   assert.equal(connectorTypes.usesServerConnectorEnv({ type: "salesforce", baseUrl: "https://sf.example", apiToken: "tok" }), false);
-  assert.equal(connectorTypes.usesServerConnectorEnv({ type: "jira", baseUrl: "https://j.example", apiToken: "tok" }), true);
+  assert.equal(connectorTypes.usesServerConnectorEnv({ type: "jira", apiToken: "tok" }), true);
+  assert.equal(connectorTypes.usesServerConnectorEnv({ type: "jira", baseUrl: "https://j.example", apiToken: "tok" }), false);
   assert.equal(connectorTypes.usesServerConnectorEnv({ type: "jira", baseUrl: "https://j.example", apiToken: "tok", email: "a@b.com" }), false);
 
   const chromaRe = /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,61}[a-zA-Z0-9]$/;
@@ -1134,6 +1137,99 @@ test("loop sweep 13 hardening: Pinecone delete body draining & whitespace JWT se
     await pinecone.deleteByFilename("doc.pdf", "t1");
     assert.equal(deleteCalls, 2);
   } finally {
+    await connectorTypes.closeSafeDispatcher();
+    await new Promise((resolve) => srv.close(resolve));
+  }
+});
+
+test("loop sweep 14 hardening: BYOK usesServerConnectorEnv, Databricks warehouseId gate, S3/DynamoDB env endpoints", async () => {
+  const prevJiraBase = process.env.JIRA_BASE_URL;
+  const prevJiraToken = process.env.JIRA_API_TOKEN;
+  const prevDbHost = process.env.DATABRICKS_HOST;
+  const prevDbWh = process.env.DATABRICKS_WAREHOUSE_ID;
+  const prevS3Endpoint = process.env.S3_ENDPOINT;
+  const prevDdbEndpoint = process.env.DYNAMODB_ENDPOINT;
+  const prevAwsKey = process.env.AWS_ACCESS_KEY_ID;
+  const prevAwsSec = process.env.AWS_SECRET_ACCESS_KEY;
+
+  process.env.JIRA_BASE_URL = "https://corp.atlassian.net";
+  process.env.JIRA_API_TOKEN = "server-secret";
+  process.env.DATABRICKS_HOST = "https://corp.azuredatabricks.net";
+  process.env.DATABRICKS_WAREHOUSE_ID = "server-wh-123";
+
+  let s3Hits = 0;
+  let ddbHits = 0;
+  const srv = http.createServer((req, res) => {
+    const u = req.url || "";
+    if (u.includes("list-type=2")) {
+      s3Hits++;
+      res.writeHead(200, { "content-type": "application/xml" });
+      res.end(`<ListBucketResult><Contents><Key>notes.md</Key></Contents></ListBucketResult>`);
+      return;
+    }
+    if (u.includes("notes.md")) {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("S3 custom endpoint content");
+      return;
+    }
+    if (req.headers["x-amz-target"] === "DynamoDB_20120810.Scan") {
+      ddbHits++;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ Items: [{ id: { S: "item-1" } }] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const addr = srv.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+
+  process.env.S3_ENDPOINT = `http://127.0.0.1:${port}`;
+  process.env.DYNAMODB_ENDPOINT = `http://127.0.0.1:${port}`;
+  process.env.AWS_ACCESS_KEY_ID = "test-ak";
+  process.env.AWS_SECRET_ACCESS_KEY = "test-sk";
+
+  try {
+    assert.equal(
+      connectorTypes.usesServerConnectorEnv({ type: "jira", baseUrl: "https://byok.atlassian.net", apiToken: "user-tok" }),
+      false
+    );
+    assert.equal(
+      connectorTypes.usesServerConnectorEnv({ type: "jira", baseUrl: "https://corp.atlassian.net" }),
+      true
+    );
+
+    await assert.rejects(
+      () =>
+        sqlDatabases.fetchDatabricksConnector({
+          type: "databricks",
+          baseUrl: "https://attacker.example",
+          apiToken: "tok",
+        }),
+      /Warehouse ID/
+    );
+
+    const s3Docs = await cloud.fetchS3Connector({ type: "s3", bucket: "mybucket" });
+    assert.equal(s3Hits, 1);
+    assert.equal(s3Docs.length, 1);
+
+    const ddbDocs = await nosqlSearch.fetchDynamoDbConnector({ type: "dynamodb", tableName: "mytable" });
+    assert.equal(ddbHits, 1);
+    assert.equal(ddbDocs.length, 1);
+  } finally {
+    const restore = (k, v) => {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    };
+    restore("JIRA_BASE_URL", prevJiraBase);
+    restore("JIRA_API_TOKEN", prevJiraToken);
+    restore("DATABRICKS_HOST", prevDbHost);
+    restore("DATABRICKS_WAREHOUSE_ID", prevDbWh);
+    restore("S3_ENDPOINT", prevS3Endpoint);
+    restore("DYNAMODB_ENDPOINT", prevDdbEndpoint);
+    restore("AWS_ACCESS_KEY_ID", prevAwsKey);
+    restore("AWS_SECRET_ACCESS_KEY", prevAwsSec);
     await connectorTypes.closeSafeDispatcher();
     await new Promise((resolve) => srv.close(resolve));
   }

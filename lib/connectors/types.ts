@@ -128,15 +128,64 @@ export function usesServerConnectorEnv(input: ConnectorPayload): boolean {
     case "firestore":
       return !has(input.apiToken) || !has(input.projectId);
     case "salesforce":
+      return (
+        !has(input.baseUrl) ||
+        (canUseServerEnvCreds(input.baseUrl, process.env.SALESFORCE_INSTANCE_URL) &&
+          !has(input.apiToken) &&
+          Boolean(process.env.SALESFORCE_ACCESS_TOKEN?.trim()))
+      );
     case "snowflake":
+      return (
+        !has(input.baseUrl) ||
+        (canUseServerEnvCreds(input.baseUrl, process.env.SNOWFLAKE_ACCOUNT_URL) &&
+          !has(input.apiToken) &&
+          Boolean(process.env.SNOWFLAKE_TOKEN?.trim()))
+      );
     case "mongodb":
+      return (
+        !has(input.baseUrl) ||
+        (canUseServerEnvCreds(input.baseUrl, process.env.MONGODB_DATA_API_URL) &&
+          !has(input.apiToken) &&
+          Boolean(process.env.MONGODB_DATA_API_KEY?.trim()))
+      );
     case "supabase":
-    case "turso":
-      return !has(input.baseUrl) || !has(input.apiToken);
+      return (
+        !has(input.baseUrl) ||
+        (canUseServerEnvCreds(input.baseUrl, process.env.SUPABASE_URL) &&
+          !has(input.apiToken) &&
+          Boolean((process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY)?.trim()))
+      );
+    case "turso": {
+      const envBase = (process.env.TURSO_DATABASE_URL || "").replace(/^libsql:\/\//i, "https://");
+      const clientBase = input.baseUrl?.trim()?.replace(/^libsql:\/\//i, "https://");
+      return (
+        !has(clientBase) ||
+        (canUseServerEnvCreds(clientBase, envBase) &&
+          !has(input.apiToken) &&
+          Boolean(process.env.TURSO_AUTH_TOKEN?.trim()))
+      );
+    }
     case "zendesk":
+      return (
+        !has(input.baseUrl) ||
+        (canUseServerEnvCreds(input.baseUrl, process.env.ZENDESK_BASE_URL) &&
+          ((!has(input.apiToken) && Boolean(process.env.ZENDESK_API_TOKEN?.trim())) ||
+            (!has(input.email) && Boolean(process.env.ZENDESK_EMAIL?.trim()))))
+      );
     case "confluence":
+      return (
+        !has(input.baseUrl) ||
+        (canUseServerEnvCreds(input.baseUrl, process.env.CONFLUENCE_BASE_URL) &&
+          ((!has(input.apiToken) && Boolean(process.env.CONFLUENCE_API_TOKEN?.trim())) ||
+            (!has(input.email) && Boolean(process.env.CONFLUENCE_EMAIL?.trim()))))
+      );
     case "jira":
-      return !has(input.baseUrl) || !has(input.apiToken) || !has(input.email);
+      return (
+        !has(input.baseUrl) ||
+        (canUseServerEnvCreds(input.baseUrl, process.env.JIRA_BASE_URL) &&
+          ((!has(input.apiToken) && Boolean(process.env.JIRA_API_TOKEN?.trim())) ||
+            (!has(input.email) && Boolean(process.env.JIRA_EMAIL?.trim()))))
+      );
     case "clickhouse":
       return (
         !has(input.baseUrl) ||
@@ -152,7 +201,12 @@ export function usesServerConnectorEnv(input: ConnectorPayload): boolean {
           Boolean(process.env.ELASTICSEARCH_API_KEY?.trim()))
       );
     case "databricks":
-      return !has(input.baseUrl) || !has(input.apiToken) || !has(input.warehouseId);
+      return (
+        !has(input.baseUrl) ||
+        (canUseServerEnvCreds(input.baseUrl, process.env.DATABRICKS_HOST) &&
+          ((!has(input.apiToken) && Boolean(process.env.DATABRICKS_TOKEN?.trim())) ||
+            (!has(input.warehouseId) && Boolean(process.env.DATABRICKS_WAREHOUSE_ID?.trim()))))
+      );
     default:
       return !has(input.apiToken);
   }
@@ -359,6 +413,10 @@ async function getSafeUndici(): Promise<{ dispatcher: any; fetch: (...args: any[
   });
   cachedUndici = { dispatcher, fetch: undiciFetch as any };
   return cachedUndici;
+}
+
+export async function drainResponse(res: Response): Promise<void> {
+  await res.body?.cancel().catch(() => {});
 }
 
 export async function closeSafeDispatcher(): Promise<void> {

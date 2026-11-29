@@ -1,4 +1,4 @@
-import { ConnectorDocument, ConnectorPayload, htmlToText, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { ConnectorDocument, ConnectorPayload, drainResponse, htmlToText, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 function extractLinksFromSitemap(xml: string, maxPages: number): string[] {
   const urls: string[] = [];
@@ -37,6 +37,7 @@ export async function fetchWebConnector(input: ConnectorPayload): Promise<Connec
     headers: { "User-Agent": "RAGChat-Enterprise-Crawler/1.0" },
   });
   if (!initialRes.ok) {
+    await drainResponse(initialRes);
     throw new Error(`Failed to fetch URL (${initialRes.status})`);
   }
 
@@ -58,7 +59,10 @@ export async function fetchWebConnector(input: ConnectorPayload): Promise<Connec
         html = body;
       } else {
         const res = await safeFetch(target, { headers: { "User-Agent": "RAGChat-Enterprise-Crawler/1.0" } });
-        if (!res.ok) continue;
+        if (!res.ok) {
+          await drainResponse(res);
+          continue;
+        }
         html = await readResponseTextBounded(res, 2 * 1024 * 1024);
       }
       const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);

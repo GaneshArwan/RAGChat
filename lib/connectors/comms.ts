@@ -1,4 +1,4 @@
-import { ConnectorDocument, ConnectorPayload, encodePathSegment, htmlToText, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { ConnectorDocument, ConnectorPayload, drainResponse, encodePathSegment, htmlToText, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchMsTeamsConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const token = input.apiToken?.trim() || process.env.MS_GRAPH_ACCESS_TOKEN || "";
@@ -12,7 +12,10 @@ export async function fetchMsTeamsConnector(input: ConnectorPayload): Promise<Co
     `https://graph.microsoft.com/v1.0/teams/${encodePathSegment(teamId, "Teams teamId")}/channels/${encodePathSegment(channelId, "Teams channelId")}/messages?$top=50`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
-  if (!res.ok) throw new Error(`Microsoft Teams API failed (${res.status})`);
+  if (!res.ok) {
+    await drainResponse(res);
+    throw new Error(`Microsoft Teams API failed (${res.status})`);
+  }
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const msgs = Array.isArray(data?.value) ? data.value : [];
   const lines = msgs
@@ -40,7 +43,10 @@ export async function fetchDiscordConnector(input: ConnectorPayload): Promise<Co
     `https://discord.com/api/v10/channels/${encodePathSegment(channelId, "Discord channelId")}/messages?limit=100`,
     { headers: { Authorization: `Bot ${token}` } }
   );
-  if (!res.ok) throw new Error(`Discord API failed (${res.status})`);
+  if (!res.ok) {
+    await drainResponse(res);
+    throw new Error(`Discord API failed (${res.status})`);
+  }
   const msgs = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   if (!Array.isArray(msgs) || msgs.length === 0) throw new Error("No messages found in Discord channel");
 
@@ -49,6 +55,8 @@ export async function fetchDiscordConnector(input: ConnectorPayload): Promise<Co
     .reverse()
     .filter((m: any) => typeof m.content === "string" && m.content.trim())
     .map((m: any) => `[${m.timestamp || ""}] ${m.author?.username || "user"}: ${m.content}`);
+
+  if (lines.length === 0) throw new Error("No text messages found in Discord channel");
 
   return [{
     sourceName: sanitizeConnectorSourceName(`discord_${channelId}.txt`),
@@ -66,7 +74,10 @@ export async function fetchMetaGraphConnector(input: ConnectorPayload): Promise<
     `https://graph.facebook.com/v21.0/${encodePathSegment(nodeId, "Meta nodeId")}/posts?fields=id,message,created_time,permalink_url&limit=25`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
-  if (!res.ok) throw new Error(`Meta Graph API failed (${res.status})`);
+  if (!res.ok) {
+    await drainResponse(res);
+    throw new Error(`Meta Graph API failed (${res.status})`);
+  }
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const posts = (Array.isArray(data?.data) ? data.data : []).filter((p: any) => p?.message);
   if (posts.length === 0) throw new Error("No text posts returned from Meta Graph API");

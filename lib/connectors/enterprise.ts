@@ -1,5 +1,5 @@
 import { canUseServerEnvCreds } from "../config";
-import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, htmlToText, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, drainResponse, htmlToText, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchSalesforceConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const envBase = process.env.SALESFORCE_INSTANCE_URL || "";
@@ -12,7 +12,10 @@ export async function fetchSalesforceConnector(input: ConnectorPayload): Promise
     `${baseUrl}/services/data/v61.0/query/?q=${encodeURIComponent(soql)}`,
     { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } }
   );
-  if (!res.ok) throw new Error(`Salesforce SOQL failed (${res.status})`);
+  if (!res.ok) {
+    await drainResponse(res);
+    throw new Error(`Salesforce SOQL failed (${res.status})`);
+  }
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const records = Array.isArray(data?.records) ? data.records : [];
   if (records.length === 0) throw new Error("Salesforce query returned 0 records");
@@ -56,6 +59,8 @@ export async function fetchZendeskConnector(input: ConnectorPayload): Promise<Co
         metadata: { source: art.html_url || baseUrl, section: String(art.title || "").slice(0, 80), page: 1 },
       });
     }
+  } else {
+    await drainResponse(artRes);
   }
 
   const tickRes = await safeFetch(`${baseUrl}/api/v2/tickets.json?per_page=20`, { headers });
@@ -68,6 +73,8 @@ export async function fetchZendeskConnector(input: ConnectorPayload): Promise<Co
         metadata: { source: `${baseUrl}/agent/tickets/${t.id}`, section: `Ticket #${t.id}`, page: 1 },
       });
     }
+  } else {
+    await drainResponse(tickRes);
   }
 
   if (docs.length === 0) throw new Error("No Zendesk articles or tickets retrieved");
@@ -86,7 +93,10 @@ export async function fetchHubSpotConnector(input: ConnectorPayload): Promise<Co
     `https://api.hubapi.com/crm/v3/objects/${target}?limit=25`,
     { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } }
   );
-  if (!res.ok) throw new Error(`HubSpot API failed (${res.status})`);
+  if (!res.ok) {
+    await drainResponse(res);
+    throw new Error(`HubSpot API failed (${res.status})`);
+  }
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const items = Array.isArray(data?.results) ? data.results : [];
   if (items.length === 0) throw new Error(`No HubSpot ${target} found`);
@@ -118,7 +128,10 @@ export async function fetchSnowflakeConnector(input: ConnectorPayload): Promise<
     },
     body: JSON.stringify({ statement: sql, timeout: 15 }),
   });
-  if (!res.ok) throw new Error(`Snowflake SQL API failed (${res.status})`);
+  if (!res.ok) {
+    await drainResponse(res);
+    throw new Error(`Snowflake SQL API failed (${res.status})`);
+  }
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const cols: string[] = (data?.resultSetMetaData?.rowType || []).map((c: any) => c.name);
   const rows: any[][] = Array.isArray(data?.data) ? data.data.slice(0, input.maxRows || 100) : [];
@@ -150,7 +163,10 @@ export async function fetchMongoDbConnector(input: ConnectorPayload): Promise<Co
       limit: Math.min(200, input.maxRows || 50),
     }),
   });
-  if (!res.ok) throw new Error(`MongoDB Data API failed (${res.status})`);
+  if (!res.ok) {
+    await drainResponse(res);
+    throw new Error(`MongoDB Data API failed (${res.status})`);
+  }
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const docsList = Array.isArray(data?.documents) ? data.documents : [];
   if (docsList.length === 0) throw new Error("MongoDB collection returned 0 documents");

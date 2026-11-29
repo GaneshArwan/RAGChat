@@ -1,5 +1,5 @@
 import { canUseServerEnvCreds } from "../config";
-import { ConnectorDocument, ConnectorPayload, htmlToText, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { ConnectorDocument, ConnectorPayload, drainResponse, encodePathSegment, htmlToText, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 function extractNotionRichText(richText: any[]): string {
   if (!Array.isArray(richText)) return "";
@@ -37,6 +37,7 @@ export async function fetchNotionConnector(input: ConnectorPayload): Promise<Con
     }),
   });
   if (!searchRes.ok) {
+    await drainResponse(searchRes);
     throw new Error(`Notion search failed (${searchRes.status})`);
   }
   const searchData = await readResponseJsonBounded(searchRes, 2 * 1024 * 1024);
@@ -45,10 +46,19 @@ export async function fetchNotionConnector(input: ConnectorPayload): Promise<Con
 
   for (const page of pages) {
     const title = extractNotionTitle(page);
-    const blocksRes = await safeFetch(`https://api.notion.com/v1/blocks/${page.id}/children?page_size=100`, {
+    let encodedPageId: string;
+    try {
+      encodedPageId = encodePathSegment(String(page?.id || ""), "Notion page ID");
+    } catch {
+      continue;
+    }
+    const blocksRes = await safeFetch(`https://api.notion.com/v1/blocks/${encodedPageId}/children?page_size=100`, {
       headers,
     });
-    if (!blocksRes.ok) continue;
+    if (!blocksRes.ok) {
+      await drainResponse(blocksRes);
+      continue;
+    }
     const blocksData = await readResponseJsonBounded(blocksRes, 2 * 1024 * 1024);
     const lines: string[] = [];
 
@@ -95,6 +105,7 @@ export async function fetchConfluenceConnector(input: ConnectorPayload): Promise
     headers: { Authorization: authHeader, Accept: "application/json" },
   });
   if (!res.ok) {
+    await drainResponse(res);
     throw new Error(`Confluence API failed (${res.status})`);
   }
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
