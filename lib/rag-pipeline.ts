@@ -234,6 +234,7 @@ export async function rerankDocuments(
       method: "POST",
       headers,
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(15000),
     });
 
     if (!res.ok) {
@@ -387,7 +388,7 @@ export async function executeRetrievalPipeline(params: {
   const useHybrid = config.useHybridSearch !== false;
   const useRewrite = config.useQueryRewrite !== false;
   const useAgentic = !!config.useAgenticRag;
-  const distanceThreshold = (1 - threshold) * 2;
+  const distanceThreshold = adapter.provider === "chroma" ? (1 - threshold) * 2 : (1 - threshold);
   const candidateK = config.useReranking ? 20 : Math.max(12, topK * 3);
 
   tracer.start("rewriteMs");
@@ -481,10 +482,10 @@ export async function executeRetrievalPipeline(params: {
     : { docs: fusedPool.slice(0, topK), reranked: false };
   tracer.end("rerankMs");
 
-  const finalDocs = sortDocsDeterministically(dedupeDocs(rerankResult.docs));
+  const finalDocs = dedupeDocs(rerankResult.docs);
   let graphHits = 0;
   if (config.useGraphRag) {
-    const graphResult = queryGraphContext(standaloneQuery || rawQuery, tenantId, filenames, 10);
+    const graphResult = queryGraphContext(standaloneQuery || rawQuery, tenantId, filenames, 10, userRoles);
     graphHits = graphResult.edges.length;
     if (graphResult.summary) {
       finalDocs.unshift(

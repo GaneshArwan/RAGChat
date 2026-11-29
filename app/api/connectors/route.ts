@@ -21,7 +21,7 @@ const ConnectorSyncSchema = z.object({
 
 export async function GET(req: Request) {
   const ip = getClientIp(req);
-  if (!await rateLimit(ip, undefined, 60, 60000)) {
+  if (!await rateLimit(ip, undefined, 60, 60000, "connectors:get")) {
     return NextResponse.json({ error: "Too many requests" }, { status: 429 });
   }
   return NextResponse.json({ connectors: getConnectorCatalog() });
@@ -48,14 +48,14 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    if (!await rateLimit(ip, config, 10, 60000)) {
+    if (!await rateLimit(ip, config, 10, 60000, "connectors")) {
       return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     }
 
     const rawDocs = await runConnector(connector);
     const tenantId = auth.tenantId;
     const roles = allowedRoles ? normalizeRoles(allowedRoles) : auth.roles;
-    const adapter = getVectorStoreAdapter(config);
+    const adapter = getVectorStoreAdapter({ ...config, tenantId });
 
     const allChunks: Document[] = [];
     const indexedFiles: string[] = [];

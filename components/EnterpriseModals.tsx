@@ -38,6 +38,54 @@ const CATEGORIES: Array<"All" | ConnectorMeta["category"]> = [
   "Databases & Warehouses",
 ];
 
+async function safeReadJson(res: Response): Promise<any> {
+  const text = await res.text();
+  try {
+    return text ? JSON.parse(text) : {};
+  } catch {
+    return { error: text || `HTTP ${res.status}` };
+  }
+}
+
+const CONNECTOR_FIELDS: Record<ConnectorType, string[]> = {
+  web: ["url", "maxPages"],
+  github: ["repo", "branch", "pathPrefix", "includeIssues", "apiToken"],
+  notion: ["apiToken", "query"],
+  confluence: ["baseUrl", "email", "apiToken", "spaceKey", "query"],
+  jira: ["baseUrl", "email", "apiToken", "jql"],
+  asana: ["apiToken", "projectId"],
+  linear: ["apiToken", "teamId"],
+  slack: ["apiToken", "channelId"],
+  s3: ["bucket", "prefix", "region", "accessKeyId", "secretAccessKey", "endpoint"],
+  gdrive: ["apiToken", "folderId", "query"],
+  sharepoint: ["apiToken", "siteId", "driveId"],
+  postgres: ["connectionString", "sqlQuery", "maxRows"],
+  gmail: ["apiToken", "query", "maxRows"],
+  gsheets: ["apiToken", "projectId", "query"],
+  bigquery: ["apiToken", "projectId", "sqlQuery", "maxRows"],
+  gcs: ["apiToken", "bucket", "prefix"],
+  msteams: ["apiToken", "teamId", "channelId"],
+  discord: ["apiToken", "channelId", "maxRows"],
+  meta: ["apiToken", "channelId", "maxRows"],
+  salesforce: ["baseUrl", "apiToken", "query", "maxRows"],
+  zendesk: ["baseUrl", "email", "apiToken", "query", "maxRows"],
+  hubspot: ["apiToken", "query", "maxRows"],
+  airtable: ["apiToken", "projectId", "tableName", "maxRows"],
+  mysql: ["connectionString", "sqlQuery", "maxRows"],
+  clickhouse: ["baseUrl", "email", "apiToken", "sqlQuery", "maxRows"],
+  databricks: ["baseUrl", "apiToken", "warehouseId", "sqlQuery", "maxRows"],
+  turso: ["baseUrl", "apiToken", "sqlQuery", "maxRows"],
+  snowflake: ["baseUrl", "apiToken", "sqlQuery", "maxRows"],
+  supabase: ["baseUrl", "apiToken", "tableName", "maxRows"],
+  elasticsearch: ["baseUrl", "email", "apiToken", "indexName", "sqlQuery", "maxRows"],
+  firestore: ["apiToken", "projectId", "tableName", "maxRows"],
+  dynamodb: ["tableName", "region", "accessKeyId", "secretAccessKey", "maxRows"],
+  mongodb: ["baseUrl", "apiToken", "teamId", "projectId", "query", "maxRows"],
+  redis_db: ["connectionString", "keyPattern", "maxRows"],
+  graphql: ["baseUrl", "apiToken", "authHeaderName", "sqlQuery"],
+  rest_api: ["baseUrl", "apiToken", "authHeaderName"],
+};
+
 export function ConnectorsHubModal({
   isOpen,
   onClose,
@@ -50,7 +98,10 @@ export function ConnectorsHubModal({
   const [category, setCategory] = useState<"All" | ConnectorMeta["category"]>("All");
   const [searchQuery, setSearchQuery] = useState("");
   const [selected, setSelected] = useState<ConnectorType>("postgres");
-  const [allowedRoles, setAllowedRoles] = useState((config.userRoles || ["member"]).join(", "));
+  const [allowedRolesState, setAllowedRolesState] = useState<{ key: string; value: string } | null>(null);
+  const defaultRolesStr = (config.userRoles || ["member"]).join(", ");
+  const allowedRoles = allowedRolesState?.key === defaultRolesStr ? allowedRolesState.value : defaultRolesStr;
+  const setAllowedRoles = (value: string) => setAllowedRolesState({ key: defaultRolesStr, value });
   const [runAsync, setRunAsync] = useState(false);
   const [syncing, setSyncing] = useState(false);
 
@@ -92,7 +143,7 @@ export function ConnectorsHubModal({
   useEffect(() => {
     if (!isOpen) return;
     fetch("/api/connectors")
-      .then(r => r.json())
+      .then(r => safeReadJson(r))
       .then(data => {
         if (Array.isArray(data.connectors)) setCatalog(data.connectors);
       })
@@ -134,8 +185,10 @@ export function ConnectorsHubModal({
     setSyncing(true);
     try {
       const roles = allowedRoles.split(",").map(r => r.trim()).filter(Boolean);
+      const allowedFields = CONNECTOR_FIELDS[selected] || [];
       const connectorPayload: Record<string, any> = { type: selected };
-      for (const [k, v] of Object.entries(form)) {
+      for (const k of allowedFields) {
+        const v = form[k];
         if (v !== "" && v !== undefined && v !== null) {
           connectorPayload[k] = v;
         }
@@ -151,7 +204,7 @@ export function ConnectorsHubModal({
           allowedRoles: roles.length > 0 ? roles : ["member"],
         }),
       });
-      const data = await res.json();
+      const data = await safeReadJson(res);
       if (!res.ok) {
         onNotify(data.error || "Connector sync failed", "error");
         return;
@@ -497,6 +550,18 @@ export function ConnectorsHubModal({
                     <label className={labelCls}>API Key / Auth Token</label>
                     <input type="password" className={inputCls} value={form.apiToken} onChange={e => setForm({ ...form, apiToken: e.target.value })} />
                   </div>
+                  {(selected === "clickhouse" || selected === "elasticsearch") && (
+                    <div className="space-y-1">
+                      <label className={labelCls}>Username / Email (Basic Auth)</label>
+                      <input className={inputCls} placeholder="default" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} />
+                    </div>
+                  )}
+                  {(selected === "graphql" || selected === "rest_api") && (
+                    <div className="space-y-1">
+                      <label className={labelCls}>Auth Header Name</label>
+                      <input className={inputCls} placeholder="Authorization" value={form.authHeaderName} onChange={e => setForm({ ...form, authHeaderName: e.target.value })} />
+                    </div>
+                  )}
                 </>
               )}
               {selected === "dynamodb" && (
@@ -536,10 +601,16 @@ export function ConnectorsHubModal({
                 </div>
               )}
               {selected === "elasticsearch" && (
-                <div className="space-y-1">
-                  <label className={labelCls}>Index Name</label>
-                  <input className={inputCls} placeholder="docs_index" value={form.indexName} onChange={e => setForm({ ...form, indexName: e.target.value })} />
-                </div>
+                <>
+                  <div className="space-y-1">
+                    <label className={labelCls}>Index Name</label>
+                    <input className={inputCls} placeholder="docs_index" value={form.indexName} onChange={e => setForm({ ...form, indexName: e.target.value })} />
+                  </div>
+                  <div className="sm:col-span-2 space-y-1">
+                    <label className={labelCls}>Search Query String (optional)</label>
+                    <input className={inputCls} placeholder="status:published" value={form.sqlQuery} onChange={e => setForm({ ...form, sqlQuery: e.target.value })} />
+                  </div>
+                </>
               )}
               {selected === "redis_db" && (
                 <div className="sm:col-span-2 space-y-1">
@@ -549,6 +620,10 @@ export function ConnectorsHubModal({
               )}
               {selected === "mongodb" ? (
                 <>
+                  <div className="space-y-1">
+                    <label className={labelCls}>Data Source / Cluster</label>
+                    <input className={inputCls} placeholder="Cluster0" value={form.teamId} onChange={e => setForm({ ...form, teamId: e.target.value })} />
+                  </div>
                   <div className="space-y-1">
                     <label className={labelCls}>Database</label>
                     <input className={inputCls} placeholder="prod" value={form.projectId} onChange={e => setForm({ ...form, projectId: e.target.value })} />
@@ -601,10 +676,14 @@ export function AuditApiModal({
   isOpen,
   onClose,
   config,
+  isConfigComplete = false,
+  onNotify,
 }: {
   isOpen: boolean;
   onClose: () => void;
   config: AppConfig;
+  isConfigComplete?: boolean;
+  onNotify?: (message: string, type: "error" | "success" | "info") => void;
 }) {
   const [tab, setTab] = useState<"audit" | "eval" | "api">("audit");
   const [events, setEvents] = useState<any[]>([]);
@@ -628,11 +707,11 @@ export function AuditApiModal({
         fetch(`/api/jobs?tenantId=${tenant}`),
       ]);
       if (auditRes.ok) {
-        const d = await auditRes.json();
+        const d = await safeReadJson(auditRes);
         setEvents(d.events || []);
       }
       if (jobsRes.ok) {
-        const j = await jobsRes.json();
+        const j = await safeReadJson(jobsRes);
         setJobs(j.jobs || []);
       }
     } finally {
@@ -645,8 +724,8 @@ export function AuditApiModal({
     let active = true;
     const tenant = encodeURIComponent(config.tenantId || "default");
     Promise.all([
-      fetch(`/api/audit?tenantId=${tenant}`).then(r => (r.ok ? r.json() : null)),
-      fetch(`/api/jobs?tenantId=${tenant}`).then(r => (r.ok ? r.json() : null)),
+      fetch(`/api/audit?tenantId=${tenant}`).then(r => (r.ok ? safeReadJson(r) : null)),
+      fetch(`/api/jobs?tenantId=${tenant}`).then(r => (r.ok ? safeReadJson(r) : null)),
     ])
       .then(([auditData, jobsData]) => {
         if (!active) return;
@@ -670,9 +749,19 @@ export function AuditApiModal({
 
   const runEval = async () => {
     setEvalError(null);
+    if (!isConfigComplete) {
+      const msg = "Complete System Configuration (LLM + Embeddings) before running evaluation.";
+      setEvalError(msg);
+      onNotify?.(msg, "error");
+      return;
+    }
+    const lines = evalText.split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 10);
+    if (lines.length === 0) {
+      setEvalError("Enter at least one evaluation question.");
+      return;
+    }
     setEvalRunning(true);
     try {
-      const lines = evalText.split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 10);
       const cases = lines.map(line => {
         const [question, kwRaw, expectedFilename] = line.split("|").map(s => s.trim());
         const expectedKeywords = kwRaw ? kwRaw.split(",").map(k => k.trim()).filter(Boolean) : undefined;
@@ -683,7 +772,7 @@ export function AuditApiModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ config, cases }),
       });
-      const data = await res.json();
+      const data = await safeReadJson(res);
       if (!res.ok) {
         setEvalError(data.error || "Evaluation failed");
       } else {

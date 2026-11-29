@@ -109,7 +109,9 @@ function getRedisClient(config: AppConfig): IRedisClient | null {
 const localGeminiCacheRegistry = new Map<string, { resourceName: string, expiresAt: number }>();
 
 function getContextHash(context: string, config: AppConfig): string {
-  const data = `${config.provider}-${config.modelId}-${context}`;
+  const keyHash = crypto.createHash("sha256").update(config.apiKey || "").digest("hex").slice(0, 16);
+  const tenantId = config.tenantId || "default";
+  const data = `${config.provider}-${config.modelId}-${tenantId}-${keyHash}-${context}`;
   return crypto.createHash("sha256").update(data).digest("hex");
 }
 
@@ -135,6 +137,17 @@ async function registerCachedResource(hash: string, resourceName: string, ttlMs:
       await redis.set(`cache:${hash}`, data, { px: ttlMs });
     } catch (e: any) { console.error("[Cache] Redis registration failed:", sanitizeLog(e.message || "Unknown error")); }
     finally { await redis.close(); }
+  }
+  const now = Date.now();
+  if (localGeminiCacheRegistry.size >= 200) {
+    for (const [k, entry] of localGeminiCacheRegistry.entries()) {
+      if (entry.expiresAt <= now) localGeminiCacheRegistry.delete(k);
+    }
+    while (localGeminiCacheRegistry.size >= 200) {
+      const oldest = localGeminiCacheRegistry.keys().next().value;
+      if (!oldest) break;
+      localGeminiCacheRegistry.delete(oldest);
+    }
   }
   localGeminiCacheRegistry.set(hash, data);
 }
@@ -174,7 +187,7 @@ export async function wrapWithProviderCache(
   systemPrompt: string,
   config: AppConfig
 ): Promise<{
-  system: string | { role: "system"; content: string; providerOptions: Record<string, any> };
+  system?: string | { role: "system"; content: string; providerOptions: Record<string, any> };
   messages: any[];
   providerOptions?: Record<string, any>;
 }> {
@@ -194,7 +207,7 @@ export async function wrapWithProviderCache(
       const resourceName = await getOrCreateGeminiCache(systemPrompt, config);
       if (resourceName) {
         return {
-          system: systemPrompt,
+          system: undefined,
           messages,
           providerOptions: {
             google: { cachedContent: resourceName },

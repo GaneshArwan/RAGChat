@@ -6,7 +6,7 @@ import { resolveAuthContext } from "@/lib/auth";
 
 export async function GET(req: Request) {
   const ip = getClientIp(req);
-  if (!await rateLimit(ip, undefined, 60, 60000)) {
+  if (!await rateLimit(ip, undefined, 60, 60000, "audit")) {
     return NextResponse.json({ error: "Too many requests" }, { status: 429 });
   }
 
@@ -17,9 +17,8 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const tenantId = auth.authMode === "jwt-verified" ? auth.tenantId : requestedTenant;
   const limitParam = parseInt(searchParams.get("limit") || "100", 10);
   const limit = Number.isNaN(limitParam) ? 100 : limitParam;
 
-  return NextResponse.json({ events: getAuditEvents(tenantId, limit) });
+  return NextResponse.json({ events: getAuditEvents(auth.tenantId, limit) });
 }

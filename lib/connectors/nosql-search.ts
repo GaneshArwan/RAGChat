@@ -252,14 +252,17 @@ export async function fetchRedisDbConnector(input: ConnectorPayload): Promise<Co
   try {
     let cursor = "0";
     const keys: string[] = [];
-    do {
+    const scanDeadline = Date.now() + 10_000;
+    for (let iter = 0; iter < 50; iter++) {
+      if (Date.now() > scanDeadline) break;
       const [nextCursor, batch] = await client.scan(cursor, "MATCH", pattern, "COUNT", 50);
       cursor = nextCursor;
       for (const k of batch) {
         keys.push(k);
         if (keys.length >= maxKeys) break;
       }
-    } while (cursor !== "0" && keys.length < maxKeys);
+      if (cursor === "0" || keys.length >= maxKeys) break;
+    }
 
     if (keys.length === 0) throw new Error(`No Redis keys matched pattern "${pattern}"`);
 

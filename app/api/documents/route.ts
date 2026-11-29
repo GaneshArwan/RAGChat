@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { ConfigSchema } from "@/lib/config";
 import { rateLimit } from "@/lib/rate-limit";
 import { sanitizeLog, isSafeFilename, getClientIp } from "@/lib/validation";
-import { getVectorStoreAdapter } from "@/lib/vector-store";
-import { normalizeRoles, recordAuditEvent } from "@/lib/security";
+import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
+import { recordAuditEvent } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
 import { clearContentHash } from "@/lib/jobs";
 import { deleteGraphByDoc } from "@/lib/graph-rag";
@@ -16,7 +16,7 @@ import { deleteGraphByDoc } from "@/lib/graph-rag";
 export async function GET(req: Request) {
   try {
     const ip = getClientIp(req);
-    if (!await rateLimit(ip, undefined, 30, 60000)) {
+    if (!await rateLimit(ip, undefined, 30, 60000, "documents:get")) {
       return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     }
 
@@ -31,7 +31,7 @@ export async function GET(req: Request) {
     }
     const tenantId = auth.tenantId;
     const userRoles = auth.roles;
-    const vectorStoreProvider = (searchParams.get("vectorStoreProvider") || "chroma") as "chroma" | "qdrant" | "pinecone";
+    const vectorStoreProvider = (searchParams.get("vectorStoreProvider") || resolveDefaultVectorStoreProvider()) as "chroma" | "qdrant" | "pinecone";
     const vectorStoreUrl = searchParams.get("vectorStoreUrl") || undefined;
     const vectorStoreApiKey = req.headers.get("x-vector-store-key") || undefined;
     const vectorStoreIndex = searchParams.get("vectorStoreIndex") || undefined;
@@ -80,21 +80,21 @@ export async function DELETE(req: Request) {
     const validConfig = parsedConfig?.success ? parsedConfig.data : undefined;
 
     const ip = getClientIp(req);
-    if (!await rateLimit(ip, validConfig, 10, 60000)) {
+    if (!await rateLimit(ip, validConfig, 10, 60000, "documents:delete")) {
       return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     }
 
     const auth = resolveAuthContext(
       req,
       validConfig?.tenantId || config?.tenantId || "default",
-      validConfig?.userRoles
+      validConfig?.userRoles || config?.userRoles
     );
     if (!auth) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const tenantId = auth.tenantId;
     const adapter = getVectorStoreAdapter(validConfig || {
-      vectorStoreProvider: config?.vectorStoreProvider || "chroma",
+      vectorStoreProvider: config?.vectorStoreProvider || resolveDefaultVectorStoreProvider(),
       vectorStoreUrl: config?.vectorStoreUrl,
       vectorStoreApiKey: config?.vectorStoreApiKey,
       vectorStoreIndex: config?.vectorStoreIndex,
@@ -113,7 +113,7 @@ export async function DELETE(req: Request) {
       recordAuditEvent({
         action: "delete",
         tenantId,
-        roles: normalizeRoles(validConfig?.userRoles),
+        roles: auth.roles,
         actorIp: ip,
         vectorStore: adapter.provider,
         details: { filename },

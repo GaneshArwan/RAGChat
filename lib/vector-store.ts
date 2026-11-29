@@ -75,10 +75,12 @@ class ChromaAdapter implements IVectorStoreAdapter {
     userRoles: string[]
   ): Promise<Array<[Document, number]>> {
     const store = await this.getStore(false);
-    // Over-fetch slightly so post-ACL filtering retains enough candidates
-    const results = await store.similaritySearchWithScore(query, Math.min(50, k * 2), {
-      filename: { $in: filenames },
-    });
+    const whereFilter: any =
+      tenantId !== "default"
+        ? { $and: [{ filename: { $in: filenames } }, { tenantId: { $eq: tenantId } }] }
+        : { filename: { $in: filenames } };
+    const fetchK = tenantId === "default" ? Math.min(100, k * 4) : Math.min(50, k * 2);
+    const results = await store.similaritySearchWithScore(query, fetchK, whereFilter);
     return results
       .filter(([doc]) => hasDocumentAccess(doc.metadata, tenantId, userRoles))
       .slice(0, k);
@@ -135,11 +137,36 @@ class ChromaAdapter implements IVectorStoreAdapter {
   }
 
   async deleteByFilename(filename: string, tenantId: string): Promise<void> {
-    const store = await this.getStore(true);
-    const filter: any = tenantId === "default"
-      ? { filename: { $eq: filename } }
-      : { $and: [{ filename: { $eq: filename } }, { tenantId: { $eq: tenantId } }] };
-    await store.delete({ filter });
+    const url = getChromaUrl();
+    const client = getChromaClient(url);
+    let collection;
+    try {
+      collection = await client.getCollection({ name: this.collectionName });
+    } catch (err: any) {
+      const msg = `${err?.name || ""} ${err?.message || ""}`.toLowerCase();
+      if (msg.includes("notfound") || msg.includes("not found") || msg.includes("does not exist")) {
+        return;
+      }
+      throw err;
+    }
+
+    const res = await collection.get({
+      where: { filename: { $eq: filename } },
+      include: ["metadatas" as any],
+    });
+    const ids = res.ids || [];
+    const metadatas = res.metadatas || [];
+    const matchingIds: string[] = [];
+    for (let i = 0; i < ids.length; i++) {
+      const meta: any = metadatas[i] || {};
+      const docTenant = String(meta?.tenantId || "default");
+      if (docTenant === tenantId) {
+        matchingIds.push(ids[i]);
+      }
+    }
+    if (matchingIds.length > 0) {
+      await collection.delete({ ids: matchingIds });
+    }
   }
 
   async healthCheck(): Promise<boolean> {
@@ -222,14 +249,17 @@ export class QdrantAdapter implements IVectorStoreAdapter {
       },
     }));
 
-    const res = await fetch(`${this.url}/collections/${encodeURIComponent(this.collection)}/points?wait=true`, {
-      method: "PUT",
-      headers: this.headers(),
-      body: JSON.stringify({ points }),
-      signal: AbortSignal.timeout(30000),
-    });
-    if (!res.ok) {
-      throw new Error(`Qdrant upsert failed (${res.status})`);
+    for (let i = 0; i < points.length; i += 100) {
+      const batch = points.slice(i, i + 100);
+      const res = await fetch(`${this.url}/collections/${encodeURIComponent(this.collection)}/points?wait=true`, {
+        method: "PUT",
+        headers: this.headers(),
+        body: JSON.stringify({ points: batch }),
+        signal: AbortSignal.timeout(30000),
+      });
+      if (!res.ok) {
+        throw new Error(`Qdrant upsert failed (${res.status})`);
+      }
     }
   }
 
@@ -283,52 +313,68 @@ export class QdrantAdapter implements IVectorStoreAdapter {
     userRoles: string[],
     limit: number = 1000
   ): Promise<Document[]> {
-    const res = await fetch(`${this.url}/collections/${encodeURIComponent(this.collection)}/points/scroll`, {
-      method: "POST",
-      headers: this.headers(),
-      body: JSON.stringify({
-        limit,
-        with_payload: true,
-        filter: {
-          must: [
-            { key: "tenantId", match: { value: tenantId } },
-            { key: "filename", match: { any: filenames } },
-          ],
-        },
-      }),
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!res.ok) return [];
-    const data = await res.json();
-    const points = Array.isArray(data?.result?.points) ? data.result.points : [];
-    return points
-      .map((p: any) => {
+    const docs: Document[] = [];
+    let offset: any = undefined;
+    while (docs.length < limit) {
+      const pageLimit = Math.min(250, limit - docs.length);
+      const res = await fetch(`${this.url}/collections/${encodeURIComponent(this.collection)}/points/scroll`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify({
+          limit: pageLimit,
+          ...(offset !== undefined ? { offset } : {}),
+          with_payload: true,
+          filter: {
+            must: [
+              { key: "tenantId", match: { value: tenantId } },
+              { key: "filename", match: { any: filenames } },
+            ],
+          },
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!res.ok) break;
+      const data = await res.json();
+      const points = Array.isArray(data?.result?.points) ? data.result.points : [];
+      for (const p of points) {
         const { pageContent, ...meta } = p?.payload || {};
-        return new Document({ pageContent: String(pageContent || ""), metadata: meta });
-      })
-      .filter((d: Document) => hasDocumentAccess(d.metadata, tenantId, userRoles));
+        const doc = new Document({ pageContent: String(pageContent || ""), metadata: meta });
+        if (hasDocumentAccess(doc.metadata, tenantId, userRoles)) {
+          docs.push(doc);
+        }
+      }
+      offset = data?.result?.next_page_offset;
+      if (offset === null || offset === undefined || points.length === 0) break;
+    }
+    return docs.slice(0, limit);
   }
 
   async listDocuments(tenantId: string, userRoles: string[]): Promise<string[]> {
-    const res = await fetch(`${this.url}/collections/${encodeURIComponent(this.collection)}/points/scroll`, {
-      method: "POST",
-      headers: this.headers(),
-      body: JSON.stringify({
-        limit: 1000,
-        with_payload: true,
-        filter: { must: [{ key: "tenantId", match: { value: tenantId } }] },
-      }),
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!res.ok) return [];
-    const data = await res.json();
-    const points = Array.isArray(data?.result?.points) ? data.result.points : [];
     const filenames = new Set<string>();
-    for (const p of points) {
-      const meta = p?.payload || {};
-      if (meta?.filename && hasDocumentAccess(meta, tenantId, userRoles)) {
-        filenames.add(meta.filename);
+    let offset: any = undefined;
+    for (let page = 0; page < 20; page++) {
+      const res = await fetch(`${this.url}/collections/${encodeURIComponent(this.collection)}/points/scroll`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify({
+          limit: 500,
+          ...(offset !== undefined ? { offset } : {}),
+          with_payload: true,
+          filter: { must: [{ key: "tenantId", match: { value: tenantId } }] },
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) break;
+      const data = await res.json();
+      const points = Array.isArray(data?.result?.points) ? data.result.points : [];
+      for (const p of points) {
+        const meta = p?.payload || {};
+        if (meta?.filename && hasDocumentAccess(meta, tenantId, userRoles)) {
+          filenames.add(meta.filename);
+        }
       }
+      offset = data?.result?.next_page_offset;
+      if (offset === null || offset === undefined || points.length === 0) break;
     }
     return Array.from(filenames);
   }
@@ -385,30 +431,56 @@ export class PineconeAdapter implements IVectorStoreAdapter {
     };
   }
 
+  private sanitizePineconeMeta(meta: Record<string, any>, tenantId: string, text: string): Record<string, string | number | boolean | string[]> {
+    const out: Record<string, string | number | boolean | string[]> = {
+      tenantId,
+      text: text.slice(0, 35000),
+    };
+    for (const [k, v] of Object.entries(meta || {})) {
+      if (v === null || v === undefined || k === "text" || k === "tenantId") continue;
+      if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+        out[k] = v;
+      } else if (Array.isArray(v)) {
+        const strs = v.filter(item => item !== null && item !== undefined).map(String);
+        if (strs.length > 0) out[k] = strs;
+      } else if (typeof v === "object") {
+        out[k] = JSON.stringify(v);
+      }
+    }
+    return out;
+  }
+
   async indexDocuments(docs: Document[]): Promise<void> {
     if (!this.config || docs.length === 0) return;
     const embeddings = getEmbeddings(this.config);
     const vectors = await embeddings.embedDocuments(docs.map(d => d.pageContent));
-    const tenantId = this.config.tenantId || "default";
 
-    const upserts = docs.map((doc, idx) => ({
-      id: crypto.randomUUID(),
-      values: vectors[idx],
-      metadata: {
-        ...doc.metadata,
-        tenantId,
-        text: doc.pageContent.slice(0, 35000),
-      },
-    }));
+    const byTenant = new Map<string, Array<{ id: string; values: number[]; metadata: Record<string, string | number | boolean | string[]> }>>();
+    for (let idx = 0; idx < docs.length; idx++) {
+      const doc = docs[idx];
+      const tenantId = String(doc.metadata?.tenantId || this.config.tenantId || "default");
+      const list = byTenant.get(tenantId) || [];
+      list.push({
+        id: crypto.randomUUID(),
+        values: vectors[idx],
+        metadata: this.sanitizePineconeMeta(doc.metadata, tenantId, doc.pageContent),
+      });
+      byTenant.set(tenantId, list);
+    }
 
-    const res = await fetch(`${this.host}/vectors/upsert`, {
-      method: "POST",
-      headers: this.headers(),
-      body: JSON.stringify({ vectors: upserts, namespace: tenantId }),
-      signal: AbortSignal.timeout(30000),
-    });
-    if (!res.ok) {
-      throw new Error(`Pinecone upsert failed (${res.status})`);
+    for (const [tenantId, upserts] of byTenant.entries()) {
+      for (let i = 0; i < upserts.length; i += 100) {
+        const batch = upserts.slice(i, i + 100);
+        const res = await fetch(`${this.host}/vectors/upsert`, {
+          method: "POST",
+          headers: this.headers(),
+          body: JSON.stringify({ vectors: batch, namespace: tenantId }),
+          signal: AbortSignal.timeout(30000),
+        });
+        if (!res.ok) {
+          throw new Error(`Pinecone upsert failed (${res.status})`);
+        }
+      }
     }
   }
 
@@ -537,17 +609,29 @@ export class PineconeAdapter implements IVectorStoreAdapter {
   }
 
   async deleteByFilename(filename: string, tenantId: string): Promise<void> {
-    const res = await fetch(`${this.host}/vectors/delete`, {
-      method: "POST",
-      headers: this.headers(),
-      body: JSON.stringify({
-        namespace: tenantId,
-        filter: { filename: { $eq: filename } },
-      }),
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!res.ok) {
-      throw new Error(`Pinecone delete failed (${res.status})`);
+    const ids = await this.listAllVectorIds(tenantId, 1000);
+    if (ids.length === 0) return;
+    const vectors = await this.fetchVectorsByIds(tenantId, ids);
+    const matchingIds: string[] = [];
+    for (const [id, vec] of Object.entries<any>(vectors)) {
+      if (vec?.metadata?.filename === filename) {
+        matchingIds.push(id);
+      }
+    }
+    for (let i = 0; i < matchingIds.length; i += 100) {
+      const batch = matchingIds.slice(i, i + 100);
+      const res = await fetch(`${this.host}/vectors/delete`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify({
+          namespace: tenantId,
+          ids: batch,
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!res.ok) {
+        throw new Error(`Pinecone delete failed (${res.status})`);
+      }
     }
   }
 

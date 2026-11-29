@@ -8,7 +8,7 @@ import { getModelProvider } from "@/lib/models";
 import { rateLimit } from "@/lib/rate-limit";
 import { getClientIp, sanitizeLog } from "@/lib/validation";
 import { assertReadOnlySelect } from "@/lib/connectors/types";
-import { redactPii, recordAuditEvent, verifyBearerToken } from "@/lib/security";
+import { checkBearerAuth, recordAuditEvent, redactObjectPii } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
 
 const SqlQuerySchema = z.object({
@@ -59,7 +59,7 @@ async function introspectAndRunPostgres(
 
     const generatedSql = await buildSql(schemaSummary);
     const safeSql = assertReadOnlySelect(generatedSql);
-    const res = await client.query(`SELECT * FROM (${safeSql}) AS _rag_sql LIMIT $1`, [maxRows]);
+    const res = await client.query(`SELECT * FROM (\n${safeSql}\n) AS _rag_sql LIMIT $1`, [maxRows]);
     await client.query("COMMIT");
 
     return {
@@ -116,7 +116,7 @@ async function introspectAndRunMysql(
 
     const generatedSql = await buildSql(schemaSummary);
     const safeSql = assertReadOnlySelect(generatedSql);
-    const [rows] = await conn.query(`SELECT * FROM (${safeSql}) AS _rag_sql LIMIT ?`, [maxRows]);
+    const [rows] = await conn.query(`SELECT * FROM (\n${safeSql}\n) AS _rag_sql LIMIT ?`, [maxRows]);
     await conn.query("COMMIT");
 
     return {
@@ -139,8 +139,17 @@ async function introspectAndRunMysql(
 export async function POST(req: Request) {
   const ip = getClientIp(req);
   try {
-    if (!verifyBearerToken(req)) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const authCheck = checkBearerAuth(req);
+    if (!authCheck.ok) {
+      recordAuditEvent({
+        action: "auth_denied",
+        tenantId: "unknown",
+        roles: [],
+        actorIp: ip,
+        details: { endpoint: "/api/v1/sql-query", reason: authCheck.error },
+        status: "blocked",
+      });
+      return NextResponse.json({ error: authCheck.error }, { status: authCheck.status });
     }
 
     let body: unknown;
@@ -161,7 +170,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized: invalid JWT" }, { status: 401 });
     }
 
-    if (!await rateLimit(ip, config, 20, 60000)) {
+    if (!await rateLimit(ip, config, 20, 60000, "v1:sql")) {
       return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     }
 
@@ -225,8 +234,8 @@ export async function POST(req: Request) {
             buildSql
           );
 
-    const rawRowsJson = JSON.stringify(result.rows, null, 2);
-    const safeRowsText = config.enablePiiRedaction ? redactPii(rawRowsJson).text : rawRowsJson;
+    const safeRows = config.enablePiiRedaction ? redactObjectPii(result.rows).value : result.rows;
+    const safeRowsText = JSON.stringify(safeRows, null, 2);
 
     const { text: answer } = await generateText({
       model,
@@ -259,12 +268,14 @@ export async function POST(req: Request) {
       dbType,
       sql: result.sql,
       rowCount: result.rows.length,
-      rows: JSON.parse(safeRowsText),
+      rows: safeRows,
       schemaTables: result.schemaTables,
       answer,
     });
   } catch (error: any) {
-    console.error("[SQL Query] Error:", sanitizeLog(error?.message || "Unknown error"));
-    return NextResponse.json({ error: sanitizeLog(error?.message || "SQL query failed") }, { status: 400 });
+    const msg = error?.message || "SQL query failed";
+    console.error("[SQL Query] Error:", sanitizeLog(msg));
+    const isClientError = /required|prohibited|disallowed|only read-only|unbalanced|blocked|invalid/i.test(msg);
+    return NextResponse.json({ error: sanitizeLog(msg) }, { status: isClientError ? 400 : 500 });
   }
 }

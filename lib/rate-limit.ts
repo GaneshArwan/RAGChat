@@ -121,12 +121,19 @@ function getRedisClient(config?: AppConfig): IRedisClient | null {
 
 const localRateLimitMap = new Map<string, { count: number; lastReset: number }>();
 
-export async function rateLimit(ip: string, config?: AppConfig, limit: number = 20, windowMs: number = 60000) {
+export async function rateLimit(
+  ip: string,
+  config?: AppConfig,
+  limit: number = 20,
+  windowMs: number = 60000,
+  bucket: string = "global"
+) {
   const redis = getRedisClient(config);
   const effectiveTtlMs = config?.redisRateLimitTtl ? config.redisRateLimitTtl * 1000 : windowMs;
+  const scopedKey = `${bucket}:${ip}`;
 
   if (redis) {
-    const key = `ratelimit:${ip}`;
+    const key = `ratelimit:${scopedKey}`;
     try {
       const current = await redis.incr(key);
       if (current === 1) {
@@ -141,19 +148,24 @@ export async function rateLimit(ip: string, config?: AppConfig, limit: number = 
   }
 
   const now = Date.now();
-  if (localRateLimitMap.size > 1000) {
+  if (localRateLimitMap.size >= 2000) {
     for (const [k, entry] of localRateLimitMap.entries()) {
       if (now - entry.lastReset > windowMs) {
         localRateLimitMap.delete(k);
       }
     }
+    while (localRateLimitMap.size >= 1500) {
+      const oldest = localRateLimitMap.keys().next().value;
+      if (!oldest) break;
+      localRateLimitMap.delete(oldest);
+    }
   }
-  const userData = localRateLimitMap.get(ip) || { count: 0, lastReset: now };
+  const userData = localRateLimitMap.get(scopedKey) || { count: 0, lastReset: now };
   if (now - userData.lastReset > windowMs) {
     userData.count = 0;
     userData.lastReset = now;
   }
   userData.count++;
-  localRateLimitMap.set(ip, userData);
+  localRateLimitMap.set(scopedKey, userData);
   return userData.count <= limit;
 }

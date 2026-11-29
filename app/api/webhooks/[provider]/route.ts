@@ -10,6 +10,7 @@ import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 import { checkDeltaAndPrepare, commitContentHash, enqueueIngestJob } from "@/lib/jobs";
 import { recordAuditEvent } from "@/lib/security";
+import { sanitizeConnectorSourceName } from "@/lib/connectors/types";
 
 const ALLOWED_PROVIDERS = new Set(["github", "jira", "slack", "generic"]);
 
@@ -46,6 +47,10 @@ function verifyWebhookSignature(
   if (provider === "slack") {
     const slackSig = req.headers.get("x-slack-signature") || "";
     const ts = req.headers.get("x-slack-request-timestamp") || "";
+    const tsNum = Number(ts);
+    if (!Number.isFinite(tsNum) || Math.abs(Math.floor(Date.now() / 1000) - tsNum) > 300) {
+      return { valid: false, reason: "Stale or invalid Slack timestamp" };
+    }
     const expected = `v0=${crypto.createHmac("sha256", secret).update(`v0:${ts}:${rawBody}`).digest("hex")}`;
     if (slackSig && ts && timingSafeMatch(expected, slackSig)) {
       return { valid: true };
@@ -82,7 +87,7 @@ function extractWebhookDocs(
   }
 
   if (provider === "github" && payload.repository?.full_name) {
-    const repo = String(payload.repository.full_name).replace(/[^a-zA-Z0-9._-]/g, "_");
+    const repo = sanitizeConnectorSourceName(String(payload.repository.full_name));
     const commits = Array.isArray(payload.commits) ? payload.commits : [];
     const lines = commits.slice(0, 20).map((c: any) => {
       const files = [...(c.added || []), ...(c.modified || [])].join(", ");
@@ -90,7 +95,7 @@ function extractWebhookDocs(
     });
     if (lines.length > 0) {
       docs.push({
-        filename: `webhook-github-${repo}.md`,
+        filename: sanitizeConnectorSourceName(`webhook-github-${repo}.md`),
         content: `# GitHub Push (${payload.repository.full_name})\n\n${lines.join("\n")}`,
         section: "Webhook Push Event",
       });
@@ -124,129 +129,138 @@ export async function POST(
   req: Request,
   context: { params: Promise<{ provider: string }> }
 ) {
-  const ip = getClientIp(req);
-  const { provider: rawProvider } = await context.params;
-  const provider = (rawProvider || "generic").toLowerCase();
-
-  if (!ALLOWED_PROVIDERS.has(provider)) {
-    return NextResponse.json({ error: "Unsupported webhook provider" }, { status: 400 });
-  }
-
-  if (!await rateLimit(ip, undefined, 30, 60000)) {
-    return NextResponse.json({ error: "Too many requests" }, { status: 429 });
-  }
-
-  const rawBody = await req.text();
-  if (!rawBody || rawBody.length > 2_000_000) {
-    return NextResponse.json({ error: "Invalid or oversized webhook payload" }, { status: 400 });
-  }
-
-  const authCheck = verifyWebhookSignature(req, rawBody, provider);
-  if (!authCheck.valid) {
-    recordAuditEvent({
-      action: "auth_denied",
-      tenantId: "webhook",
-      roles: [],
-      actorIp: ip,
-      details: { endpoint: `/api/webhooks/${provider}`, reason: authCheck.reason || "unauthorized" },
-      status: "blocked",
-    });
-    return NextResponse.json(
-      { error: authCheck.reason || "Unauthorized webhook" },
-      { status: authCheck.status || 401 }
-    );
-  }
-
-  let payload: Record<string, any>;
   try {
-    payload = JSON.parse(rawBody);
-  } catch {
-    return NextResponse.json({ error: "Malformed webhook JSON" }, { status: 400 });
-  }
+    const ip = getClientIp(req);
+    const { provider: rawProvider } = await context.params;
+    const provider = (rawProvider || "generic").toLowerCase();
 
-  if (provider === "slack" && payload.type === "url_verification" && typeof payload.challenge === "string") {
-    return NextResponse.json({ challenge: payload.challenge });
-  }
+    if (!ALLOWED_PROVIDERS.has(provider)) {
+      return NextResponse.json({ error: "Unsupported webhook provider" }, { status: 400 });
+    }
 
-  const tenantId = String(payload.tenantId || payload.config?.tenantId || "default")
-    .replace(/[^a-zA-Z0-9_-]/g, "") || "default";
+    if (!await rateLimit(ip, undefined, 30, 60000, "webhook")) {
+      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
+    }
 
-  const useOpenAiFallback = !!process.env.OPENAI_API_KEY;
-  const fallbackApiKey = process.env.OPENAI_API_KEY || process.env.GOOGLE_API_KEY || "";
-  if (!payload.config && !fallbackApiKey) {
-    return NextResponse.json(
-      { error: "Webhook config or server OPENAI_API_KEY / GOOGLE_API_KEY is required" },
-      { status: 503 }
-    );
-  }
+    const rawBody = await req.text();
+    if (!rawBody || rawBody.length > 2_000_000) {
+      return NextResponse.json({ error: "Invalid or oversized webhook payload" }, { status: 400 });
+    }
 
-  const parsedConfig = ConfigSchema.safeParse(payload.config || {
-    provider: useOpenAiFallback ? "openai" : "gemini",
-    apiKey: fallbackApiKey,
-    modelId: useOpenAiFallback ? "gpt-4o-mini" : "gemini-2.5-flash",
-    embeddingProvider: useOpenAiFallback ? "openai" : "gemini",
-    embeddingModelId: useOpenAiFallback ? "text-embedding-3-small" : "text-embedding-004",
-    embeddingKeySource: "main",
-    vectorStoreProvider: resolveDefaultVectorStoreProvider(),
-    tenantId,
-  });
-
-  if (!parsedConfig.success) {
-    return NextResponse.json({ error: "Invalid webhook RAG config", details: z.treeifyError(parsedConfig.error) }, { status: 400 });
-  }
-
-  const docsToSync = extractWebhookDocs(provider, payload);
-  if (docsToSync.length === 0) {
-    return NextResponse.json({ accepted: true, queued: false, message: "No indexable webhook content" });
-  }
-
-  const config = parsedConfig.data;
-  const job = enqueueIngestJob(tenantId, `webhook:${provider}`, async () => {
-    const adapter = getVectorStoreAdapter(config);
-    const allChunks: Document[] = [];
-    const indexedFiles: string[] = [];
-    const skippedUnchanged: string[] = [];
-    const pendingHashes: Array<{ filename: string; hash: string }> = [];
-    let totalRedactions = 0;
-
-    for (const item of docsToSync) {
-      const delta = await checkDeltaAndPrepare(tenantId, item.filename, item.content, adapter);
-      if (!delta.changed) {
-        skippedUnchanged.push(item.filename);
-        continue;
-      }
-      const { chunks, redactions } = await chunkDocumentsWithContext(
-        [new Document({ pageContent: item.content, metadata: { pageNumber: 1, section: item.section } })],
-        item.filename,
-        { tenantId, allowedRoles: config.userRoles || ["member"], enablePiiRedaction: !!config.enablePiiRedaction, sourceType: `webhook:${provider}` }
+    const authCheck = verifyWebhookSignature(req, rawBody, provider);
+    if (!authCheck.valid) {
+      recordAuditEvent({
+        action: "auth_denied",
+        tenantId: "webhook",
+        roles: [],
+        actorIp: ip,
+        details: { endpoint: `/api/webhooks/${provider}`, reason: authCheck.reason || "unauthorized" },
+        status: "blocked",
+      });
+      return NextResponse.json(
+        { error: authCheck.reason || "Unauthorized webhook" },
+        { status: authCheck.status || 401 }
       );
-      totalRedactions += redactions;
-      if (chunks.length > 0) {
-        allChunks.push(...chunks);
-        indexedFiles.push(item.filename);
-        pendingHashes.push({ filename: item.filename, hash: delta.hash });
+    }
+
+    let payload: Record<string, any>;
+    try {
+      const parsed = JSON.parse(rawBody);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return NextResponse.json({ error: "Webhook payload must be a JSON object" }, { status: 400 });
       }
+      payload = parsed as Record<string, any>;
+    } catch {
+      return NextResponse.json({ error: "Malformed webhook JSON" }, { status: 400 });
     }
 
-    if (allChunks.length > 0) {
-      await adapter.indexDocuments(allChunks);
-      indexGraphFromDocs(allChunks, tenantId);
-      pendingHashes.forEach((p) => commitContentHash(tenantId, p.filename, p.hash));
+    if (provider === "slack" && payload.type === "url_verification" && typeof payload.challenge === "string") {
+      return NextResponse.json({ challenge: payload.challenge });
     }
 
-    recordAuditEvent({
-      action: "ingest",
+    const tenantId = String(payload.tenantId || payload.config?.tenantId || "default")
+      .replace(/[^a-zA-Z0-9_-]/g, "") || "default";
+
+    const useOpenAiFallback = !!process.env.OPENAI_API_KEY;
+    const fallbackApiKey = process.env.OPENAI_API_KEY || process.env.GOOGLE_API_KEY || "";
+    if (!payload.config && !fallbackApiKey) {
+      return NextResponse.json(
+        { error: "Webhook config or server OPENAI_API_KEY / GOOGLE_API_KEY is required" },
+        { status: 503 }
+      );
+    }
+
+    const parsedConfig = ConfigSchema.safeParse(payload.config || {
+      provider: useOpenAiFallback ? "openai" : "gemini",
+      apiKey: fallbackApiKey,
+      modelId: useOpenAiFallback ? "gpt-4o-mini" : "gemini-2.5-flash",
+      embeddingProvider: useOpenAiFallback ? "openai" : "gemini",
+      embeddingModelId: useOpenAiFallback ? "text-embedding-3-small" : "text-embedding-004",
+      embeddingKeySource: "main",
+      vectorStoreProvider: resolveDefaultVectorStoreProvider(),
       tenantId,
-      roles: config.userRoles || ["member"],
-      actorIp: ip,
-      vectorStore: adapter.provider,
-      details: { webhookProvider: provider, files: indexedFiles.length, unchanged: skippedUnchanged.length, chunks: allChunks.length, redactions: totalRedactions },
-      status: "success",
     });
 
-    return { indexedFiles, skippedUnchanged, chunkCount: allChunks.length, redactions: totalRedactions };
-  });
+    if (!parsedConfig.success) {
+      return NextResponse.json({ error: "Invalid webhook RAG config", details: z.treeifyError(parsedConfig.error) }, { status: 400 });
+    }
 
-  console.log(`[Webhook:${sanitizeLog(provider)}] Queued sync job ${job.id} for tenant=${sanitizeLog(tenantId)}`);
-  return NextResponse.json({ accepted: true, queued: true, provider, jobId: job.id }, { status: 202 });
+    const docsToSync = extractWebhookDocs(provider, payload);
+    if (docsToSync.length === 0) {
+      return NextResponse.json({ accepted: true, queued: false, message: "No indexable webhook content" });
+    }
+
+    const config = parsedConfig.data;
+    const job = enqueueIngestJob(tenantId, `webhook:${provider}`, async () => {
+      const adapter = getVectorStoreAdapter({ ...config, tenantId });
+      const allChunks: Document[] = [];
+      const indexedFiles: string[] = [];
+      const skippedUnchanged: string[] = [];
+      const pendingHashes: Array<{ filename: string; hash: string }> = [];
+      let totalRedactions = 0;
+
+      for (const item of docsToSync) {
+        const delta = await checkDeltaAndPrepare(tenantId, item.filename, item.content, adapter);
+        if (!delta.changed) {
+          skippedUnchanged.push(item.filename);
+          continue;
+        }
+        const { chunks, redactions } = await chunkDocumentsWithContext(
+          [new Document({ pageContent: item.content, metadata: { pageNumber: 1, section: item.section } })],
+          item.filename,
+          { tenantId, allowedRoles: config.userRoles || ["member"], enablePiiRedaction: !!config.enablePiiRedaction, sourceType: `webhook:${provider}` }
+        );
+        totalRedactions += redactions;
+        if (chunks.length > 0) {
+          allChunks.push(...chunks);
+          indexedFiles.push(item.filename);
+          pendingHashes.push({ filename: item.filename, hash: delta.hash });
+        }
+      }
+
+      if (allChunks.length > 0) {
+        await adapter.indexDocuments(allChunks);
+        indexGraphFromDocs(allChunks, tenantId);
+        pendingHashes.forEach((p) => commitContentHash(tenantId, p.filename, p.hash));
+      }
+
+      recordAuditEvent({
+        action: "ingest",
+        tenantId,
+        roles: config.userRoles || ["member"],
+        actorIp: ip,
+        vectorStore: adapter.provider,
+        details: { webhookProvider: provider, files: indexedFiles.length, unchanged: skippedUnchanged.length, chunks: allChunks.length, redactions: totalRedactions },
+        status: "success",
+      });
+
+      return { indexedFiles, skippedUnchanged, chunkCount: allChunks.length, redactions: totalRedactions };
+    });
+
+    console.log(`[Webhook:${sanitizeLog(provider)}] Queued sync job ${job.id} for tenant=${sanitizeLog(tenantId)}`);
+    return NextResponse.json({ accepted: true, queued: true, provider, jobId: job.id }, { status: 202 });
+  } catch (err: any) {
+    console.error("[Webhook] Error:", sanitizeLog(err?.message || "Unknown error"));
+    return NextResponse.json({ error: "Webhook processing failed" }, { status: 500 });
+  }
 }

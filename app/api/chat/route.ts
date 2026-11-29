@@ -47,6 +47,12 @@ function extractContent(message: z.infer<typeof MessageSchema>): string {
   return "";
 }
 
+const jsonError = (error: string, status: number) =>
+  new Response(JSON.stringify({ error }), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+
 export async function POST(req: Request) {
   try {
     const ip = getClientIp(req);
@@ -54,27 +60,27 @@ export async function POST(req: Request) {
     try {
       body = await req.json();
     } catch {
-      return new Response(JSON.stringify({ error: "Invalid request JSON" }), { status: 400 });
+      return jsonError("Invalid request JSON", 400);
     }
     const validationResult = ChatSchema.safeParse(body);
     if (!validationResult.success) {
       console.error("[Chat] Validation Error:", z.treeifyError(validationResult.error));
-      return new Response(JSON.stringify({ error: "Invalid request format" }), { status: 400 });
+      return jsonError("Invalid request format", 400);
     }
     
     const { messages: schemaMessages, config, activeFilenames } = validationResult.data;
 
     // Distributed Rate Limiting (checks Redis if configured in UI)
-    if (!await rateLimit(ip, config, 20, 60000)) {
-      return new Response(JSON.stringify({ error: "Too many requests" }), { status: 429 });
+    if (!await rateLimit(ip, config, 20, 60000, "chat")) {
+      return jsonError("Too many requests", 429);
     }
 
     if (config.provider === "custom") {
       if (!config.baseUrl) {
-        return new Response(JSON.stringify({ error: "Base URL is required for custom provider" }), { status: 400 });
+        return jsonError("Base URL is required for custom provider", 400);
       }
     } else if (!config.apiKey) {
-      return new Response(JSON.stringify({ error: "API Key is required" }), { status: 401 });
+      return jsonError("API Key is required", 401);
     }
 
     // Key Resolution based on Sources
@@ -101,22 +107,22 @@ export async function POST(req: Request) {
     }
 
     if (messages.length === 0 || !messages[messages.length - 1].content) {
-      return new Response(JSON.stringify({ error: "No messages provided" }), { status: 400 });
+      return jsonError("No messages provided", 400);
     }
 
     if (!activeFilenames || activeFilenames.length === 0) {
-      return new Response(JSON.stringify({ error: "No active documents selected for context." }), { status: 400 });
+      return jsonError("No active documents selected for context.", 400);
     }
 
     for (const filename of activeFilenames) {
       if (!isSafeFilename(filename)) {
-        return new Response(JSON.stringify({ error: "Invalid active document name format" }), { status: 400 });
+        return jsonError("Invalid active document name format", 400);
       }
     }
 
     const auth = resolveAuthContext(req, config.tenantId, config.userRoles);
     if (!auth) {
-      return new Response(JSON.stringify({ error: "Unauthorized: invalid or missing JWT" }), { status: 401 });
+      return jsonError("Unauthorized: invalid or missing JWT", 401);
     }
 
     // Deterministic Sort to maximize Cache Hit Rate (UCO)
@@ -128,21 +134,29 @@ export async function POST(req: Request) {
       stream: createUIMessageStream({
         execute: async ({ writer }) => {
           try {
-            const lastMessage = messages[messages.length - 1];
             const tenantId = auth.tenantId;
             const userRoles = auth.roles;
-            const rawQuery = config.enablePiiRedaction ? redactPii(lastMessage.content).text : lastMessage.content;
             if (config.enablePiiRedaction) {
-              messages = messages.map((m, idx) =>
-                idx === messages.length - 1 ? { ...m, content: rawQuery } : m
-              );
+              messages = messages.map((m) => ({
+                ...m,
+                content: typeof m.content === "string" ? redactPii(m.content).text : m.content,
+              }));
             }
+            const rawQuery = messages[messages.length - 1].content;
 
             console.log(`[Chat] Vector Store (${config.vectorStoreProvider || "chroma"}) query starting for tenant=${tenantId} (${auth.authMode})...`);
             const adapter = getVectorStoreAdapter({
               ...embeddingConfig,
               embeddingBaseUrl,
             } as AppConfig);
+
+            const accessibleDocs = await adapter.listDocuments(tenantId, userRoles);
+            const accessibleSet = new Set(accessibleDocs);
+            const scopedActiveFiles = sortedActiveFiles.filter(f => accessibleSet.has(f));
+            if (scopedActiveFiles.length === 0) {
+              writer.write({ type: 'error', errorText: "No accessible active documents found for your role." });
+              return;
+            }
 
             let contextDocs: Document[] = [];
             let pipelineTelemetry: Record<string, any> = {
@@ -167,12 +181,12 @@ export async function POST(req: Request) {
               `3. If the answer cannot be verified from the Context, state explicitly: "I cannot find that information in the selected documents."\n\n` +
               `CONTEXT:\n${ctx}`;
 
-            let systemPrompt: string | { role: "system"; content: string; providerOptions?: any } = groundingPrompt("");
+            let systemPrompt: string | { role: "system"; content: string; providerOptions?: any } | undefined = groundingPrompt("");
             let providerOptions: Record<string, any> | undefined;
 
             if (config.useCag) {
               console.log(`[Chat] Using CAG mode with deterministic retrieval...`);
-              contextDocs = await adapter.getAllByFilenames(sortedActiveFiles, tenantId, userRoles, 1000);
+              contextDocs = await adapter.getAllByFilenames(scopedActiveFiles, tenantId, userRoles, 1000);
               contextDocs = sortDocsDeterministically(dedupeDocs(contextDocs));
 
               const contextText = formatNumberedContext(contextDocs, config.contextFormat || "toon");
@@ -202,7 +216,7 @@ export async function POST(req: Request) {
                 messages,
                 rawQuery,
                 adapter,
-                filenames: sortedActiveFiles,
+                filenames: scopedActiveFiles,
                 tenantId,
                 userRoles,
                 config,
@@ -255,7 +269,7 @@ export async function POST(req: Request) {
 
             const result = streamText({
               model,
-              system: systemPrompt,
+              ...(systemPrompt !== undefined ? { system: systemPrompt } : {}),
               messages,
               ...(providerOptions ? { providerOptions } : {}),
               onFinish: ({ text }) => {
@@ -292,6 +306,6 @@ export async function POST(req: Request) {
     });
   } catch (error: any) {
     console.error("[Chat] Route error:", sanitizeLog(error.message || "Unknown error"));
-    return new Response(JSON.stringify({ error: "An error occurred" }), { status: 500 });
+    return jsonError("An error occurred", 500);
   }
 }

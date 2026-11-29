@@ -3,7 +3,11 @@ import { ConnectorDocument, ConnectorPayload, safeFetch, sanitizeConnectorSource
 export function assertReadOnlyGraphql(query: string): string {
   const trimmed = (query || "").trim();
   if (!trimmed) throw new Error("GraphQL query is required");
-  if (/^\s*(mutation|subscription)\b/i.test(trimmed) || /\bmutation\s*\{/i.test(trimmed)) {
+  const stripped = trimmed
+    .replace(/"""[\s\S]*?"""/g, " ")
+    .replace(/"(?:\\.|[^"\\])*"/g, " ")
+    .replace(/#[^\r\n]*/g, " ");
+  if (/\b(mutation|subscription)\b/i.test(stripped)) {
     throw new Error("Only read-only GraphQL queries are permitted");
   }
   return trimmed;

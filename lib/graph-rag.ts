@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Document } from "@langchain/core/documents";
+import { hasDocumentAccess } from "./security";
 
 export interface GraphEdge {
   source: string;
@@ -8,6 +9,7 @@ export interface GraphEdge {
   target: string;
   docName: string;
   tenantId: string;
+  allowedRoles?: string;
 }
 
 const MAX_TENANTS = 100;
@@ -114,7 +116,8 @@ function detectRelation(sentence: string): string {
 export function extractGraphTriples(
   text: string,
   docName: string,
-  tenantId: string
+  tenantId: string,
+  allowedRoles?: string
 ): GraphEdge[] {
   const edges: GraphEdge[] = [];
   const edgeKeys = new Set<string>();
@@ -136,7 +139,7 @@ export function extractGraphTriples(
       const dedupeKey = `${source.toLowerCase()}|${relation}|${target.toLowerCase()}|${docName}`;
       if (edgeKeys.has(dedupeKey)) continue;
       edgeKeys.add(dedupeKey);
-      edges.push({ source, relation, target, docName, tenantId });
+      edges.push({ source, relation, target, docName, tenantId, allowedRoles });
       if (edges.length >= 45) return edges;
     }
   }
@@ -162,7 +165,8 @@ export function indexGraphFromDocs(docs: Document[], tenantId: string): number {
 
   for (const doc of docs) {
     const docName = String(doc.metadata?.filename || doc.metadata?.source || "unknown");
-    const extracted = extractGraphTriples(doc.pageContent, docName, safeTenant);
+    const allowedRoles = doc.metadata?.allowedRoles ? String(doc.metadata.allowedRoles) : undefined;
+    const extracted = extractGraphTriples(doc.pageContent, docName, safeTenant, allowedRoles);
     newEdges.push(...extracted);
   }
 
@@ -188,11 +192,15 @@ export function queryGraphContext(
   query: string,
   tenantId: string,
   activeFilenames?: string[],
-  limit = 12
+  limit = 12,
+  userRoles?: string[]
 ): { summary: string; edges: GraphEdge[]; matchedEntities: string[] } {
   ensureGraphHydrated();
   const safeTenant = tenantId || "default";
-  const tenantEdges = graphStore.get(safeTenant) || [];
+  const roles = userRoles && userRoles.length > 0 ? userRoles : ["member"];
+  const tenantEdges = (graphStore.get(safeTenant) || []).filter((e) =>
+    hasDocumentAccess({ tenantId: safeTenant, allowedRoles: e.allowedRoles }, safeTenant, roles)
+  );
   if (tenantEdges.length === 0) {
     return { summary: "", edges: [], matchedEntities: [] };
   }

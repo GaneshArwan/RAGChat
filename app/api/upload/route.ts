@@ -23,8 +23,18 @@ const MAX_TOTAL_BYTES = 50 * 1024 * 1024;
 
 export async function POST(req: Request) {
   try {
+    const ip = getClientIp(req);
+    if (!await rateLimit(ip, undefined, 10, 60000, "upload")) {
+      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
+    }
+
+    const contentType = req.headers.get("content-type") || "";
+    if (!contentType.toLowerCase().includes("multipart/form-data")) {
+      return NextResponse.json({ error: "Expected multipart/form-data request" }, { status: 400 });
+    }
+
     const formData = await req.formData();
-    const files = formData.getAll("files") as File[];
+    const files = formData.getAll("files").filter((f): f is File => f instanceof File);
     const configRaw = formData.get("config") as string;
     const allowedRolesRaw = formData.get("allowedRoles") as string | null;
 
@@ -65,14 +75,13 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const ip = getClientIp(req);
-    if (!await rateLimit(ip, config, 5, 60000)) {
+    if (config.useRedis && !await rateLimit(ip, config, 10, 60000, "upload")) {
       return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     }
 
     const tenantId = auth.tenantId;
     const allowedRoles = allowedRolesRaw ? normalizeRoles(allowedRolesRaw) : auth.roles;
-    const adapter = getVectorStoreAdapter(config);
+    const adapter = getVectorStoreAdapter({ ...config, tenantId });
 
     const allDocs: Document[] = [];
     const indexedFiles: string[] = [];

@@ -45,7 +45,7 @@ export async function fetchPostgresConnector(input: ConnectorPayload): Promise<C
 
     if (input.sqlQuery?.trim()) {
       const safeSql = validateReadOnlySql(input.sqlQuery);
-      const res = await client.query(`SELECT * FROM (${safeSql}) AS _rag_sub LIMIT $1`, [maxRows]);
+      const res = await client.query(`SELECT * FROM (\n${safeSql}\n) AS _rag_sub LIMIT $1`, [maxRows]);
       const cols = res.fields.map(f => f.name);
       const rows = res.rows.map((r, i) => `Row ${i + 1}: ${cols.map(c => `${c}=${JSON.stringify(r[c])}`).join(" | ")}`);
       docs.push({

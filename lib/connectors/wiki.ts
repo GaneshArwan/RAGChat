@@ -83,7 +83,8 @@ export async function fetchConfluenceConnector(input: ConnectorPayload): Promise
     : `Bearer ${token}`;
 
   const cqlParts: string[] = ['type="page"'];
-  if (input.spaceKey?.trim()) cqlParts.push(`space="${input.spaceKey.trim()}"`);
+  const cleanSpace = input.spaceKey?.trim().replace(/[^a-zA-Z0-9_-]/g, "");
+  if (cleanSpace) cqlParts.push(`space="${cleanSpace}"`);
   if (input.query?.trim()) cqlParts.push(`text ~ "${input.query.trim().replace(/"/g, "")}"`);
   const cql = encodeURIComponent(cqlParts.join(" AND "));
 

@@ -1,5 +1,7 @@
+import dns from "node:dns/promises";
+import net from "node:net";
 import { z } from "zod";
-import { validateSafeUrl } from "../config";
+import { isSafeHost, validateSafeUrl } from "../config";
 
 export const CONNECTOR_TYPES = [
   "web",
@@ -94,17 +96,69 @@ export const ConnectorPayloadSchema = z.object({
 
 export type ConnectorPayload = z.infer<typeof ConnectorPayloadSchema>;
 
-/**
- * SSRF-guarded fetch wrapper with strict timeout for all external enterprise connectors.
- */
-export async function safeFetch(url: string, init?: RequestInit, timeoutMs: number = 15000): Promise<Response> {
-  if (!validateSafeUrl(url)) {
+async function assertSafeTargetUrl(targetUrl: string): Promise<void> {
+  if (!validateSafeUrl(targetUrl)) {
     throw new Error("Blocked unsafe or private network URL");
   }
-  return await fetch(url, {
-    ...init,
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  if (process.env.NODE_ENV === "production") {
+    const parsed = new URL(targetUrl);
+    const bareHost = parsed.hostname.replace(/^\[|\]$/g, "");
+    if (net.isIP(bareHost) === 0) {
+      let records: Array<{ address: string }>;
+      try {
+        records = await dns.lookup(bareHost, { all: true });
+      } catch {
+        throw new Error("Blocked unresolvable external host");
+      }
+      if (!records.length || records.some(r => !isSafeHost(r.address))) {
+        throw new Error("Blocked DNS resolution to private or internal network");
+      }
+    }
+  }
+}
+
+/**
+ * SSRF-guarded fetch wrapper with strict timeout, DNS validation, and manual redirect checks.
+ */
+export async function safeFetch(url: string, init?: RequestInit, timeoutMs: number = 15000): Promise<Response> {
+  let currentUrl = url;
+  let currentInit: RequestInit = { ...init };
+  const maxRedirects = 3;
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    await assertSafeTargetUrl(currentUrl);
+    const res = await fetch(currentUrl, {
+      ...currentInit,
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if ([301, 302, 303, 307, 308].includes(res.status)) {
+      const location = res.headers.get("location");
+      if (!location) return res;
+      if (hop === maxRedirects) {
+        throw new Error("Too many redirects");
+      }
+      const nextUrl = new URL(location, currentUrl).toString();
+      const prevOrigin = new URL(currentUrl).origin;
+      const nextOrigin = new URL(nextUrl).origin;
+      if (prevOrigin !== nextOrigin && currentInit.headers) {
+        const headers = new Headers(currentInit.headers);
+        headers.delete("authorization");
+        headers.delete("cookie");
+        currentInit = { ...currentInit, headers };
+      }
+      if (res.status === 303) {
+        currentInit = { ...currentInit, method: "GET", body: undefined };
+      }
+      currentUrl = nextUrl;
+      continue;
+    }
+
+    return res;
+  }
+
+  throw new Error("Too many redirects");
 }
 
 export function htmlToText(html: string): string {
@@ -170,17 +224,46 @@ export function sanitizeConnectorSourceName(raw: string): string {
   return (cleaned || "connector-doc").slice(0, 120);
 }
 
-const FORBIDDEN_SQL_WORDS = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|copy|execute|call|do|replace|rename|attach|detach)\b/i;
+const FORBIDDEN_SQL_WORDS = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|copy|execute|call|do|replace|rename|attach|detach|set|load_file|pg_read_file|pg_ls_dir|pg_stat_file|dblink|lo_import|lo_export|sleep|benchmark|pg_sleep)\b|\binto\s+(?:outfile|dumpfile)\b/i;
+
+function hasBalancedParens(sql: string): boolean {
+  let depth = 0;
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (quote) {
+      if (ch === quote && sql[i - 1] !== "\\") {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "(") {
+      depth++;
+    } else if (ch === ")") {
+      depth--;
+      if (depth < 0) return false;
+    }
+  }
+  return depth === 0 && quote === null;
+}
 
 export function assertReadOnlySelect(sql: string, fallback?: string): string {
   const raw = (sql || fallback || "").trim().replace(/;+$/, "");
   if (!raw) throw new Error("SQL query is required");
   if (raw.includes(";")) throw new Error("Multiple SQL statements are prohibited");
-  if (!/^(select|with|show|describe)\b/i.test(raw)) {
-    throw new Error("Only read-only SELECT queries are permitted");
+  if (/--|\/\*|\*\/|#/.test(raw)) {
+    throw new Error("SQL comments are prohibited in read-only queries");
+  }
+  if (!/^(select|with)\b/i.test(raw)) {
+    throw new Error("Only read-only SELECT or WITH queries are permitted");
   }
   if (FORBIDDEN_SQL_WORDS.test(raw)) {
     throw new Error("Disallowed SQL keyword detected in query");
+  }
+  if (!hasBalancedParens(raw)) {
+    throw new Error("Unbalanced parentheses or unclosed string literal in SQL query");
   }
   return raw;
 }

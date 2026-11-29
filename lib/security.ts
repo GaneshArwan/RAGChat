@@ -42,6 +42,32 @@ export function redactPii(text: string): { text: string; redactions: number } {
   return { text: out, redactions };
 }
 
+/**
+ * Recursively redacts PII only inside string leaves so JSON structure and numeric values stay valid.
+ */
+export function redactObjectPii<T>(value: T): { value: T; redactions: number } {
+  let redactions = 0;
+  const walk = (node: any): any => {
+    if (typeof node === "string") {
+      const res = redactPii(node);
+      redactions += res.redactions;
+      return res.text;
+    }
+    if (Array.isArray(node)) {
+      return node.map(walk);
+    }
+    if (node && typeof node === "object" && !(node instanceof Date)) {
+      const out: Record<string, any> = {};
+      for (const [k, v] of Object.entries(node)) {
+        out[k] = walk(v);
+      }
+      return out;
+    }
+    return node;
+  };
+  return { value: walk(value) as T, redactions };
+}
+
 export function normalizeRoles(roles?: string[] | string): string[] {
   if (!roles) return ["member"];
   const list = Array.isArray(roles) ? roles : roles.split(",");
@@ -173,20 +199,39 @@ export function computeGroundedness(
 }
 
 /**
- * Verifies Bearer token against process.env.RAGCHAT_API_KEY using constant-time comparison.
- * When RAGCHAT_API_KEY is unset (local/BYOK mode), allows requests through.
+ * Verifies Bearer/x-api-key token against process.env.RAGCHAT_API_KEY using constant-time comparison.
+ * Fails closed (503) in production when RAGCHAT_API_KEY is unset unless RAGCHAT_ALLOW_PUBLIC_API=true.
  */
-export function verifyBearerToken(req: Request): boolean {
-  const expected = process.env.RAGCHAT_API_KEY;
-  if (!expected) return true;
+export function checkBearerAuth(
+  req: Request
+): { ok: true } | { ok: false; status: 401 | 503; error: string } {
+  const expected = process.env.RAGCHAT_API_KEY?.trim();
+  if (!expected) {
+    if (process.env.NODE_ENV === "production" && process.env.RAGCHAT_ALLOW_PUBLIC_API !== "true") {
+      return {
+        ok: false,
+        status: 503,
+        error: "Headless API disabled in production: configure RAGCHAT_API_KEY",
+      };
+    }
+    return { ok: true };
+  }
 
   const authHeader = req.headers.get("authorization") || "";
   const match = authHeader.match(/^Bearer\s+(.+)$/i);
   const provided = req.headers.get("x-api-key")?.trim() || match?.[1]?.trim();
-  if (!provided) return false;
+  if (!provided) {
+    return { ok: false, status: 401, error: "Unauthorized" };
+  }
 
   const a = Buffer.from(provided);
   const b = Buffer.from(expected);
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { ok: false, status: 401, error: "Unauthorized" };
+  }
+  return { ok: true };
+}
+
+export function verifyBearerToken(req: Request): boolean {
+  return checkBearerAuth(req).ok;
 }

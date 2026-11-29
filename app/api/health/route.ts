@@ -10,7 +10,7 @@ import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/
 
 export async function GET(req: Request) {
   const ip = getClientIp(req);
-  if (!await rateLimit(ip, undefined, 60, 60000)) {
+  if (!await rateLimit(ip, undefined, 60, 60000, "health")) {
     return NextResponse.json({ error: "Too many requests" }, { status: 429 });
   }
 

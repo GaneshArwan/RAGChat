@@ -1,29 +1,56 @@
 import { z } from "zod";
 
+function extractMappedIpv4(host: string): string | null {
+  const dotted = host.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i);
+  if (dotted) return dotted[1];
+  const hex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+  if (hex) {
+    const hi = parseInt(hex[1], 16);
+    const lo = parseInt(hex[2], 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  return null;
+}
+
 export function isSafeHost(hostname: string): boolean {
-  hostname = hostname.toLowerCase().trim();
+  let host = hostname.toLowerCase().trim().replace(/\.$/, "");
+  if (host.startsWith("[") && host.endsWith("]")) {
+    host = host.slice(1, -1);
+  }
+  if (!host) return false;
   if (process.env.NODE_ENV !== "production") {
     return true;
   }
   if (
-    hostname === "localhost" ||
-    hostname === "127.0.0.1" ||
-    hostname.startsWith("127.") ||
-    hostname === "0.0.0.0" ||
-    hostname.startsWith("0.") ||
-    hostname === "[::1]" ||
-    hostname === "::1"
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host === "metadata.goog" ||
+    host === "127.0.0.1" ||
+    host.startsWith("127.") ||
+    host === "0.0.0.0" ||
+    host.startsWith("0.") ||
+    host === "::1" ||
+    host === "::" ||
+    /^(0{1,4}:){7}0{1,4}$/.test(host) ||
+    /^(0{1,4}:){7}0{0,3}1$/.test(host)
   ) {
     return false;
   }
+  if (host.startsWith("::ffff:")) {
+    const mapped = extractMappedIpv4(host);
+    return mapped ? isSafeHost(mapped) : false;
+  }
   const privatePatterns = [
     /^10\./,
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
     /^172\.(1[6-9]|2[0-9]|3[01])\./,
     /^192\.168\./,
     /^169\.254\./,
   ];
-  if (privatePatterns.some(pattern => pattern.test(hostname))) return false;
-  if (hostname.startsWith("[fc") || hostname.startsWith("[fd") || hostname.startsWith("[fe")) {
+  if (privatePatterns.some(pattern => pattern.test(host))) return false;
+  if (/^(fc|fd)[0-9a-f]{2}:/i.test(host) || /^fe[89ab][0-9a-f]:/i.test(host)) {
     return false;
   }
   return true;
@@ -75,7 +102,7 @@ export const ConfigSchema = z.object({
   topK: z.number().int().min(1).max(20).default(5),
 
   // Enterprise Vector Store Adapter
-  vectorStoreProvider: z.enum(["chroma", "qdrant", "pinecone"]).default("chroma"),
+  vectorStoreProvider: z.enum(["chroma", "qdrant", "pinecone"]).optional(),
   vectorStoreUrl: z.string().optional(),
   vectorStoreApiKey: z.string().optional(),
   vectorStoreIndex: z.string().optional(),

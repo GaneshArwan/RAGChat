@@ -2,6 +2,7 @@ import crypto from "crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { IVectorStoreAdapter } from "./vector-store";
+import { sanitizeLog } from "./validation";
 
 export type JobStatus = "queued" | "running" | "completed" | "failed";
 
@@ -82,6 +83,8 @@ export async function checkDeltaAndPrepare(
 
   if (existing && existing !== hash) {
     await adapter.deleteByFilename(filename, tenantId).catch(() => {});
+    contentHashRegistry.delete(key);
+    persistHashes();
   }
   return { changed: true, hash };
 }
@@ -154,7 +157,7 @@ export function enqueueIngestJob(
       } catch (err: any) {
         if (attempt === maxAttempts) {
           job.status = "failed";
-          job.error = err?.message || "Ingestion job failed";
+          job.error = sanitizeLog(err?.message || "Ingestion job failed");
           job.updatedAt = new Date().toISOString();
           return;
         }

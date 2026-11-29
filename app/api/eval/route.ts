@@ -39,14 +39,16 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    if (!await rateLimit(ip, config, 10, 60000)) {
+    if (!await rateLimit(ip, config, 10, 60000, "eval")) {
       return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     }
 
     const adapter = getVectorStoreAdapter(config);
+    const accessibleDocs = await adapter.listDocuments(auth.tenantId, auth.roles);
+    const accessibleSet = new Set(accessibleDocs);
     const filenames = activeFilenames && activeFilenames.length > 0
-      ? activeFilenames.filter(isSafeFilename)
-      : await adapter.listDocuments(auth.tenantId, auth.roles);
+      ? activeFilenames.filter(f => isSafeFilename(f) && accessibleSet.has(f))
+      : accessibleDocs;
 
     if (filenames.length === 0) {
       return NextResponse.json({ error: "No accessible documents found for evaluation" }, { status: 400 });

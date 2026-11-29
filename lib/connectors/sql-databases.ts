@@ -26,7 +26,7 @@ export async function fetchMysqlConnector(input: ConnectorPayload): Promise<Conn
 
     if (input.sqlQuery?.trim()) {
       const safeSql = assertReadOnlySelect(input.sqlQuery);
-      const [rows, fields] = await conn.query(`SELECT * FROM (${safeSql}) AS _rag_sub LIMIT ?`, [maxRows]);
+      const [rows, fields] = await conn.query(`SELECT * FROM (\n${safeSql}\n) AS _rag_sub LIMIT ?`, [maxRows]);
       const list = Array.isArray(rows) ? rows : [];
       const cols = Array.isArray(fields) ? fields.map((f: any) => f.name) : Object.keys(list[0] || {});
       const lines = list.map((r: any, i: number) => `Row ${i + 1}: ${cols.map(c => `${c}=${JSON.stringify(r[c])}`).join(" | ")}`);

@@ -73,7 +73,7 @@ export default function RAGChatPage() {
     enablePiiRedaction: false,
     enableAuditLog: true,
     similarityThreshold: 0.3,
-    contextFormat: "json",
+    contextFormat: "toon",
     useRedis: false,
     redisProvider: "" as any,
     redisUrl: "",
@@ -108,7 +108,11 @@ export default function RAGChatPage() {
     // 2. Embedding Layer
     config.embeddingProvider && 
     config.embeddingModelId && 
-    (config.embeddingProvider === "custom" ? config.embeddingBaseUrl : (config.embeddingKeySource === "main" ? config.apiKey : config.embeddingApiKey)) &&
+    (config.embeddingProvider === "custom"
+      ? config.embeddingBaseUrl
+      : (config.embeddingKeySource === "main"
+          ? (config.provider === config.embeddingProvider && config.apiKey)
+          : config.embeddingApiKey)) &&
     
     // 3. Conditional Reranking
     (!config.useReranking || (
@@ -145,8 +149,21 @@ export default function RAGChatPage() {
   const fieldErr = (missing: boolean) =>
     showFieldErrors && !isConfigComplete && missing ? "border-red-500 ring-2 ring-red-500/20" : "";
 
-  // Database Health Check
+  const hasMountedHealthRef = useRef(false);
+  const hasMountedDocsRef = useRef(false);
+
+  const safeReadJson = async (res: Response): Promise<any> => {
+    const text = await res.text();
+    try {
+      return text ? JSON.parse(text) : {};
+    } catch {
+      return { error: text || `HTTP ${res.status}` };
+    }
+  };
+
+  // Database Health Check (debounced after initial mount)
   useEffect(() => {
+    const controller = new AbortController();
     const checkHealth = async () => {
       try {
         const params = new URLSearchParams();
@@ -159,8 +176,11 @@ export default function RAGChatPage() {
         if (config.vectorStoreApiKey) headers["x-vector-store-key"] = config.vectorStoreApiKey;
 
         const qs = params.toString();
-        const response = await fetch(qs ? `/api/health?${qs}` : "/api/health", { headers });
-        const data = await response.json().catch(() => null);
+        const response = await fetch(qs ? `/api/health?${qs}` : "/api/health", {
+          headers,
+          signal: controller.signal,
+        });
+        const data = await safeReadJson(response);
         if (!hasUserSelectedVectorStore.current && data?.defaultProvider) {
           setConfig((prev) =>
             prev.vectorStoreProvider === data.defaultProvider
@@ -169,17 +189,26 @@ export default function RAGChatPage() {
           );
         }
         setDbStatus(response.ok ? 'online' : 'offline');
-      } catch {
-        setDbStatus('offline');
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          setDbStatus('offline');
+        }
       }
     };
-    checkHealth();
-    const interval = setInterval(checkHealth, 10000);
-    return () => clearInterval(interval);
+    const delay = hasMountedHealthRef.current ? 450 : 0;
+    hasMountedHealthRef.current = true;
+    const debounceTimer = setTimeout(checkHealth, delay);
+    const interval = setInterval(checkHealth, 15000);
+    return () => {
+      controller.abort();
+      clearTimeout(debounceTimer);
+      clearInterval(interval);
+    };
   }, [config.vectorStoreProvider, config.vectorStoreUrl, config.vectorStoreApiKey, config.vectorStoreIndex]);
 
-  // Fetch Library on Load or Tenant/Vector Store Change
+  // Fetch Library on Load or Tenant/Vector Store Change (debounced after initial mount)
   useEffect(() => {
+    const controller = new AbortController();
     const fetchLibrary = async () => {
       try {
         const params = new URLSearchParams({
@@ -192,18 +221,34 @@ export default function RAGChatPage() {
         const headers: Record<string, string> = {};
         if (config.vectorStoreApiKey) headers["x-vector-store-key"] = config.vectorStoreApiKey;
 
-        const response = await fetch(`/api/documents?${params.toString()}`, { headers });
+        const response = await fetch(`/api/documents?${params.toString()}`, {
+          headers,
+          signal: controller.signal,
+        });
         if (response.ok) {
-          const data = await response.json();
-          if (data.documents) {
-            setIndexedDocuments(data.documents.map((name: string) => ({ name, active: true })));
-          }
+          const data = await safeReadJson(response);
+          setIndexedDocuments(
+            Array.isArray(data.documents)
+              ? data.documents.map((name: string) => ({ name, active: true }))
+              : []
+          );
+        } else {
+          setIndexedDocuments([]);
         }
-      } catch (e) {
-        console.error("Failed to fetch library", e);
+      } catch (e: any) {
+        if (e?.name !== "AbortError") {
+          console.error("Failed to fetch library", e);
+          setIndexedDocuments([]);
+        }
       }
     };
-    fetchLibrary();
+    const delay = hasMountedDocsRef.current ? 450 : 0;
+    hasMountedDocsRef.current = true;
+    const debounceTimer = setTimeout(fetchLibrary, delay);
+    return () => {
+      controller.abort();
+      clearTimeout(debounceTimer);
+    };
   }, [config.tenantId, config.userRoles, config.vectorStoreProvider, config.vectorStoreUrl, config.vectorStoreApiKey, config.vectorStoreIndex]);
 
   const chat = useChat({
@@ -320,7 +365,7 @@ export default function RAGChatPage() {
         setTimeout(() => setUploadStatus(null), 3000);
         setFiles(null);
       } else {
-        const error = await response.json();
+        const error = await safeReadJson(response);
         setUploadStatus(`Error: ${error.error || "Failed"}`);
       }
     } catch (err) { setUploadStatus("Error occurred."); } finally { setIsUploading(false); }
@@ -348,13 +393,22 @@ export default function RAGChatPage() {
         setIndexedDocuments(prev => prev.filter(d => d.name !== name));
         setNotification({ message: `Successfully removed ${name}`, type: 'success' });
       } else {
-        const err = await response.json();
+        const err = await safeReadJson(response);
         throw new Error(err.error || "Failed to delete");
       }
     } catch (e: any) { 
       setNotification({ message: `Delete Error: ${e.message}`, type: 'error' });
     }
   };
+
+  useEffect(() => {
+    if (!deleteConfirm) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDeleteConfirm(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [deleteConfirm]);
 
   const updateProvider = (provider: AppConfig["provider"]) => {
     setConfig(prev => ({
@@ -363,6 +417,9 @@ export default function RAGChatPage() {
       apiKey: "",
       modelId: "",
       baseUrl: "",
+      ...(provider === "anthropic" && prev.embeddingProvider !== "custom"
+        ? { embeddingKeySource: "custom" as const }
+        : {}),
     }));
   };
 
@@ -559,8 +616,8 @@ export default function RAGChatPage() {
                   
                   <div className="space-y-4">
                     <div className="space-y-1.5">
-                      <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide px-1">Provider</label>
-                      <select className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 hover:border-emerald-600/50 transition-colors", fieldErr(!config.provider))} value={config.provider || ""} onChange={(e) => updateProvider(e.target.value as any)}>
+                      <label htmlFor="cfg-provider" className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide px-1">Provider</label>
+                      <select id="cfg-provider" className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 hover:border-emerald-600/50 transition-colors", fieldErr(!config.provider))} value={config.provider || ""} onChange={(e) => updateProvider(e.target.value as any)}>
                         <option value="" disabled hidden>Please Select Provider</option>
                         <option value="gemini">Google Gemini</option>
                         <option value="openai">OpenAI GPT</option>
@@ -572,21 +629,21 @@ export default function RAGChatPage() {
                     {config.provider && (
                       <div className="space-y-4">
                         <div className="space-y-1.5">
-                          <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide px-1">Model ID</label>
-                          <input className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 transition-colors", fieldErr(!config.modelId))} placeholder={DEFAULT_CONFIGS[config.provider]?.modelId || ""} value={config.modelId || ""} onChange={(e) => setConfig({...config, modelId: e.target.value})} />
+                          <label htmlFor="cfg-model-id" className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide px-1">Model ID</label>
+                          <input id="cfg-model-id" className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 transition-colors", fieldErr(!config.modelId))} placeholder={DEFAULT_CONFIGS[config.provider]?.modelId || ""} value={config.modelId || ""} onChange={(e) => setConfig({...config, modelId: e.target.value})} />
                         </div>
 
                         {config.provider === "custom" && (
                           <div className="space-y-1.5">
-                            <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide px-1">Base URL</label>
-                            <input className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 transition-colors", fieldErr(!config.baseUrl))} placeholder="http://localhost:11434/v1" value={config.baseUrl || ""} onChange={(e) => setConfig({...config, baseUrl: e.target.value})} />
+                            <label htmlFor="cfg-base-url" className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide px-1">Base URL</label>
+                            <input id="cfg-base-url" className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 transition-colors", fieldErr(!config.baseUrl))} placeholder="http://localhost:11434/v1" value={config.baseUrl || ""} onChange={(e) => setConfig({...config, baseUrl: e.target.value})} />
                           </div>
                         )}
 
                         <div className="space-y-1.5">
-                          <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide px-1">API Key</label>
+                          <label htmlFor="cfg-api-key" className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide px-1">API Key</label>
                           <div className="relative group/key">
-                            <input type="password" placeholder="" className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl pl-10 pr-3 py-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 transition-colors", fieldErr(config.provider !== "custom" && !config.apiKey))} value={config.apiKey || ""} onChange={(e) => setConfig({...config, apiKey: e.target.value})} />
+                            <input id="cfg-api-key" type="password" placeholder="" className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl pl-10 pr-3 py-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 transition-colors", fieldErr(config.provider !== "custom" && !config.apiKey))} value={config.apiKey || ""} onChange={(e) => setConfig({...config, apiKey: e.target.value})} />
                             <Key size={14} aria-hidden="true" className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 dark:text-emerald-400 group-focus-within/key:text-emerald-600 transition-colors" />
                           </div>
                         </div>
@@ -603,8 +660,8 @@ export default function RAGChatPage() {
 
                   <div className="space-y-4">
                     <div className="space-y-1.5">
-                      <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide px-1">Vector Store DB</label>
-                      <select className="w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 hover:border-emerald-600/50 transition-colors" value={config.vectorStoreProvider || "chroma"} onChange={(e) => { hasUserSelectedVectorStore.current = true; setConfig({ ...config, vectorStoreProvider: e.target.value as any }); }}>
+                      <label htmlFor="cfg-vector-store" className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide px-1">Vector Store DB</label>
+                      <select id="cfg-vector-store" className="w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 hover:border-emerald-600/50 transition-colors" value={config.vectorStoreProvider || "chroma"} onChange={(e) => { hasUserSelectedVectorStore.current = true; setConfig({ ...config, vectorStoreProvider: e.target.value as any }); }}>
                         <option value="chroma">ChromaDB (Local / Self-Hosted)</option>
                         <option value="qdrant">Qdrant (REST Cloud / Cluster)</option>
                         <option value="pinecone">Pinecone (Serverless Namespaces)</option>
@@ -633,8 +690,8 @@ export default function RAGChatPage() {
                     )}
 
                     <div className="space-y-1.5">
-                      <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide px-1">Embedding Provider</label>
-                      <select className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 hover:border-emerald-600/50 transition-colors", fieldErr(!config.embeddingProvider))} value={config.embeddingProvider || ""} onChange={(e) => {
+                      <label htmlFor="cfg-embed-provider" className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide px-1">Embedding Provider</label>
+                      <select id="cfg-embed-provider" className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 hover:border-emerald-600/50 transition-colors", fieldErr(!config.embeddingProvider))} value={config.embeddingProvider || ""} onChange={(e) => {
                         const prov = e.target.value as any;
                         setConfig({...config, embeddingProvider: prov, embeddingModelId: ""});
                       }}>
@@ -1030,6 +1087,7 @@ export default function RAGChatPage() {
           <div className="flex items-center gap-2.5">
             <button
               type="button"
+              aria-label="Audit and API"
               onClick={() => setShowAuditModal(true)}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-slate-100 dark:bg-emerald-950/40 border border-slate-200 dark:border-emerald-500/20 text-slate-700 dark:text-emerald-200 hover:border-emerald-500/50 transition-colors"
             >
@@ -1293,6 +1351,8 @@ export default function RAGChatPage() {
         isOpen={showAuditModal}
         onClose={() => setShowAuditModal(false)}
         config={config}
+        isConfigComplete={isConfigComplete}
+        onNotify={(message, type) => setNotification({ message, type })}
       />
     </div>
   );

@@ -22,6 +22,8 @@ const workerClient = require("../.tmp-test/lib/worker-client.js");
 const vectorStore = require("../.tmp-test/lib/vector-store.js");
 const embeddings = require("../.tmp-test/lib/embeddings.js");
 const cache = require("../.tmp-test/lib/cache.js");
+const rateLimitMod = require("../.tmp-test/lib/rate-limit.js");
+const universal = require("../.tmp-test/lib/connectors/universal.js");
 
 test("validation: filename safety and secret/password redaction", () => {
   assert.equal(validation.isSafeFilename("Quarterly Report (2026).pdf"), true);
@@ -299,4 +301,93 @@ test("cache: AI SDK v6 Anthropic system providerOptions caching", async () => {
   assert.equal(res.system.role, "system");
   assert.equal(res.system.providerOptions.anthropic.cacheControl.type, "ephemeral");
   assert.equal(res.messages[0].experimental_providerMetadata, undefined);
+});
+
+test("security & SSRF: IPv6/mapped-IPv4/CGNAT/metadata blocked, checkBearerAuth fail-closed in prod", () => {
+  const prevEnv = process.env.NODE_ENV;
+  const prevApiKey = process.env.RAGCHAT_API_KEY;
+  const prevPublic = process.env.RAGCHAT_ALLOW_PUBLIC_API;
+  process.env.NODE_ENV = "production";
+  delete process.env.RAGCHAT_API_KEY;
+  delete process.env.RAGCHAT_ALLOW_PUBLIC_API;
+
+  try {
+    assert.equal(config.isSafeHost("[::ffff:169.254.169.254]"), false);
+    assert.equal(config.isSafeHost("[::ffff:a9fe:a9fe]"), false);
+    assert.equal(config.isSafeHost("[::]"), false);
+    assert.equal(config.isSafeHost("fe80::1"), false);
+    assert.equal(config.isSafeHost("fc00::1"), false);
+    assert.equal(config.isSafeHost("100.64.0.1"), false);
+    assert.equal(config.isSafeHost("metadata.google.internal"), false);
+    assert.equal(config.isSafeHost("api.openai.com"), true);
+
+    const noKeyRes = security.checkBearerAuth(new Request("http://localhost/api/v1/query"));
+    assert.equal(noKeyRes.ok, false);
+    assert.equal(noKeyRes.status, 503);
+
+    process.env.RAGCHAT_API_KEY = "prod-key-xyz";
+    const badKeyRes = security.checkBearerAuth(
+      new Request("http://localhost/api/v1/query", { headers: { Authorization: "Bearer wrong" } })
+    );
+    assert.equal(badKeyRes.ok, false);
+    assert.equal(badKeyRes.status, 401);
+
+    const goodKeyRes = security.checkBearerAuth(
+      new Request("http://localhost/api/v1/query", { headers: { Authorization: "Bearer prod-key-xyz" } })
+    );
+    assert.equal(goodKeyRes.ok, true);
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+    if (prevApiKey === undefined) delete process.env.RAGCHAT_API_KEY;
+    else process.env.RAGCHAT_API_KEY = prevApiKey;
+    if (prevPublic === undefined) delete process.env.RAGCHAT_ALLOW_PUBLIC_API;
+    else process.env.RAGCHAT_ALLOW_PUBLIC_API = prevPublic;
+  }
+});
+
+test("guards & RBAC: SQL comments/SHOW/paren-breakout, GraphQL comments/fragments, GraphRAG roles, redactObjectPii", () => {
+  assert.throws(() => connectorTypes.assertReadOnlySelect("SELECT 1 -- comment"));
+  assert.throws(() => connectorTypes.assertReadOnlySelect("SELECT /* x */ 1"));
+  assert.throws(() => connectorTypes.assertReadOnlySelect("SHOW TABLES"));
+  assert.throws(() => connectorTypes.assertReadOnlySelect("SELECT 1 INTO OUTFILE '/tmp/x'"));
+  assert.throws(() => connectorTypes.assertReadOnlySelect("SELECT pg_read_file('/etc/passwd')"));
+  assert.throws(() => connectorTypes.assertReadOnlySelect("SELECT 1) AS _a LIMIT 999"));
+
+  assert.throws(() => universal.assertReadOnlyGraphql("# q\nmutation Del { deleteUser(id: 1) }"));
+  assert.throws(() => universal.assertReadOnlyGraphql("fragment F on User { id } mutation { x }"));
+  assert.equal(universal.assertReadOnlyGraphql('{ viewer { id name } }'), "{ viewer { id name } }");
+
+  graphRag.indexGraphFromDocs(
+    [
+      new Document({
+        pageContent: "SecretProject uses VaultKey for root access.",
+        metadata: { filename: "admin-only.md", allowedRoles: "admin" },
+      }),
+    ],
+    "rbac-graph-tenant"
+  );
+  const memberRes = graphRag.queryGraphContext("VaultKey", "rbac-graph-tenant", ["admin-only.md"], 10, ["member"]);
+  assert.equal(memberRes.edges.length, 0);
+  const adminRes = graphRag.queryGraphContext("VaultKey", "rbac-graph-tenant", ["admin-only.md"], 10, ["admin"]);
+  assert.ok(adminRes.edges.length > 0);
+
+  const obj = { ts: 1732870000000, email: "alice@example.com", count: 42 };
+  const redacted = security.redactObjectPii(obj);
+  assert.equal(redacted.value.ts, 1732870000000);
+  assert.equal(redacted.value.email, "[REDACTED_EMAIL]");
+  assert.equal(redacted.value.count, 42);
+});
+
+test("rate-limit & config: isolated route buckets and optional vectorStoreProvider", async () => {
+  const ip = `test-ip-${Date.now()}`;
+  assert.equal(await rateLimitMod.rateLimit(ip, undefined, 1, 60000, "health"), true);
+  assert.equal(await rateLimitMod.rateLimit(ip, undefined, 1, 60000, "health"), false);
+  assert.equal(await rateLimitMod.rateLimit(ip, undefined, 1, 60000, "upload"), true);
+
+  const parsed = config.ConfigSchema.parse({
+    provider: "openai",
+    apiKey: "sk-test",
+    modelId: "gpt-4o-mini",
+  });
+  assert.equal(parsed.vectorStoreProvider, undefined);
 });

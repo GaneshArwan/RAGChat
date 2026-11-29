@@ -29,7 +29,7 @@ const JobCreateSchema = z.object({
 
 export async function GET(req: Request) {
   const ip = getClientIp(req);
-  if (!await rateLimit(ip, undefined, 60, 60000)) {
+  if (!await rateLimit(ip, undefined, 60, 60000, "jobs:get")) {
     return NextResponse.json({ error: "Too many requests" }, { status: 429 });
   }
 
@@ -44,14 +44,13 @@ export async function GET(req: Request) {
 
   if (id) {
     const job = getJob(id);
-    if (!job || (auth.authMode === "jwt-verified" && job.tenantId !== auth.tenantId)) {
+    if (!job || job.tenantId !== auth.tenantId) {
       return NextResponse.json({ error: "Job not found" }, { status: 404 });
     }
     return NextResponse.json({ job });
   }
 
-  const filterTenant = auth.authMode === "jwt-verified" ? auth.tenantId : tenantParam;
-  return NextResponse.json({ jobs: listJobs(filterTenant, 50) });
+  return NextResponse.json({ jobs: listJobs(auth.tenantId, 50) });
 }
 
 export async function POST(req: Request) {
@@ -75,7 +74,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    if (!await rateLimit(ip, config, 15, 60000)) {
+    if (!await rateLimit(ip, config, 15, 60000, "jobs:post")) {
       return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     }
 
@@ -84,7 +83,7 @@ export async function POST(req: Request) {
     const sourceLabel = connector ? connector.type : "api_batch";
 
     const job = enqueueIngestJob(tenantId, sourceLabel, async () => {
-      const adapter = getVectorStoreAdapter(config);
+      const adapter = getVectorStoreAdapter({ ...config, tenantId });
       const allChunks: Document[] = [];
       const indexedFiles: string[] = [];
       const skippedUnchanged: string[] = [];

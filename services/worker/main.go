@@ -108,7 +108,10 @@ func splitChunks(text, filename string, page int, fallbackSection string, chunkS
 		chunkSize = 1000
 	}
 	if overlap < 0 || overlap >= chunkSize {
-		overlap = 200
+		overlap = chunkSize / 4
+		if overlap > 200 {
+			overlap = 200
+		}
 	}
 	if page <= 0 {
 		page = 1
@@ -265,7 +268,7 @@ func scoreBM25(req BM25Request) []BM25Hit {
 		uniqueQ[qt] = true
 	}
 
-	var hits []BM25Hit
+	hits := make([]BM25Hit, 0)
 	for _, st := range stats {
 		score := 0.0
 		for term := range uniqueQ {
@@ -332,6 +335,10 @@ func newRouter() http.Handler {
 		var req BM25Request
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+			return
+		}
+		if len(req.Documents) > 5000 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "max 5000 documents per BM25 request"})
 			return
 		}
 		writeJSON(w, http.StatusOK, BM25Response{Hits: scoreBM25(req)})

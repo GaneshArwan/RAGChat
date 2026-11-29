@@ -8,7 +8,7 @@ import { ConnectorPayloadSchema } from "@/lib/connectors/types";
 import { runConnector } from "@/lib/connectors/registry";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
-import { normalizeRoles, recordAuditEvent, verifyBearerToken } from "@/lib/security";
+import { checkBearerAuth, normalizeRoles, recordAuditEvent } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
 import { checkDeltaAndPrepare, commitContentHash } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
@@ -30,16 +30,17 @@ const EnterpriseIngestSchema = z.object({
 export async function POST(req: Request) {
   const ip = getClientIp(req);
   try {
-    if (!verifyBearerToken(req)) {
+    const authCheck = checkBearerAuth(req);
+    if (!authCheck.ok) {
       recordAuditEvent({
         action: "auth_denied",
         tenantId: "unknown",
         roles: [],
         actorIp: ip,
-        details: { endpoint: "/api/v1/ingest" },
+        details: { endpoint: "/api/v1/ingest", reason: authCheck.error },
         status: "blocked",
       });
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      return NextResponse.json({ error: authCheck.error }, { status: authCheck.status });
     }
 
     let body;
@@ -59,13 +60,13 @@ export async function POST(req: Request) {
     if (!auth) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-    if (!await rateLimit(ip, config, 15, 60000)) {
+    if (!await rateLimit(ip, config, 15, 60000, "v1:ingest")) {
       return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     }
 
     const tenantId = auth.tenantId;
     const roles = allowedRoles ? normalizeRoles(allowedRoles) : auth.roles;
-    const adapter = getVectorStoreAdapter(config);
+    const adapter = getVectorStoreAdapter({ ...config, tenantId });
     const allChunks: Document[] = [];
     const indexedFiles: string[] = [];
     const unchangedFiles: string[] = [];

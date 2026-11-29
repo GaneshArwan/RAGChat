@@ -66,7 +66,14 @@ export async function fetchS3Connector(input: ConnectorPayload): Promise<Connect
   const region = input.region?.trim() || process.env.AWS_REGION || "us-east-1";
   const accessKeyId = input.accessKeyId?.trim() || process.env.AWS_ACCESS_KEY_ID || "";
   const secretAccessKey = input.secretAccessKey?.trim() || process.env.AWS_SECRET_ACCESS_KEY || "";
-  const endpointBase = (input.endpoint?.trim() || `https://${bucket}.s3.${region}.amazonaws.com`).replace(/\/+$/, "");
+  let endpointBase = (input.endpoint?.trim() || `https://${bucket}.s3.${region}.amazonaws.com`).replace(/\/+$/, "");
+  if (input.endpoint?.trim() && bucket) {
+    const parsedEndpoint = new URL(endpointBase);
+    const cleanPath = parsedEndpoint.pathname.replace(/\/+$/, "");
+    if (!cleanPath.endsWith(`/${bucket}`)) {
+      endpointBase = `${endpointBase}/${encodeURIComponent(bucket)}`;
+    }
+  }
 
   if (!bucket || !accessKeyId || !secretAccessKey) {
     throw new Error("S3 bucket, Access Key ID, and Secret Access Key are required");

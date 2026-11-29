@@ -7,7 +7,7 @@ import { rateLimit } from "@/lib/rate-limit";
 import { getClientIp, isSafeFilename, sanitizeLog } from "@/lib/validation";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { executeRetrievalPipeline, formatNumberedContext } from "@/lib/rag-pipeline";
-import { computeGroundedness, recordAuditEvent, redactPii, verifyBearerToken } from "@/lib/security";
+import { checkBearerAuth, computeGroundedness, recordAuditEvent, redactPii } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
 
 const EnterpriseQuerySchema = z.object({
@@ -19,16 +19,17 @@ const EnterpriseQuerySchema = z.object({
 export async function POST(req: Request) {
   const ip = getClientIp(req);
   try {
-    if (!verifyBearerToken(req)) {
+    const authCheck = checkBearerAuth(req);
+    if (!authCheck.ok) {
       recordAuditEvent({
         action: "auth_denied",
         tenantId: "unknown",
         roles: [],
         actorIp: ip,
-        details: { endpoint: "/api/v1/query" },
+        details: { endpoint: "/api/v1/query", reason: authCheck.error },
         status: "blocked",
       });
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      return NextResponse.json({ error: authCheck.error }, { status: authCheck.status });
     }
 
     let body;
@@ -49,7 +50,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized: invalid JWT" }, { status: 401 });
     }
 
-    if (!await rateLimit(ip, config, 30, 60000)) {
+    if (!await rateLimit(ip, config, 30, 60000, "v1:query")) {
       return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     }
 
@@ -57,9 +58,11 @@ export async function POST(req: Request) {
     const userRoles = auth.roles;
     const adapter = getVectorStoreAdapter(config);
 
+    const accessibleDocs = await adapter.listDocuments(tenantId, userRoles);
+    const accessibleSet = new Set(accessibleDocs);
     const filenames = activeFilenames && activeFilenames.length > 0
-      ? activeFilenames.filter(isSafeFilename)
-      : await adapter.listDocuments(tenantId, userRoles);
+      ? activeFilenames.filter(f => isSafeFilename(f) && accessibleSet.has(f))
+      : accessibleDocs;
 
     if (filenames.length === 0) {
       return NextResponse.json({ error: "No accessible documents found for tenant/roles" }, { status: 404 });

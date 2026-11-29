@@ -4,12 +4,6 @@ import path from "path";
 const nextConfig = {
   ...(process.env.DOCKER_BUILD === "1" ? { output: "standalone" } : {}),
   outputFileTracingRoot: path.join(process.cwd(), "./"),
-  typescript: {
-    ignoreBuildErrors: true,
-  },
-  eslint: {
-    ignoreDuringBuilds: true,
-  },
   serverExternalPackages: ["chromadb", "pdf-parse", "pg", "mysql2"],
   async headers() {
     return [

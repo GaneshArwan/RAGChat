@@ -95,3 +95,43 @@ func TestBM25ScoringOrder(t *testing.T) {
 		t.Fatalf("expected doc-b first, got %+v", resp.Hits)
 	}
 }
+
+func TestBM25ZeroMatchReturnsEmptyArrayAndRejectsOversizedBatch(t *testing.T) {
+	payload := BM25Request{
+		Query: "quantum entanglement",
+		Limit: 5,
+		Documents: []BM25Doc{
+			{ID: "doc-1", Content: "PostgreSQL connection pooling"},
+		},
+	}
+	body, _ := json.Marshal(payload)
+	req := httptest.NewRequest(http.MethodPost, "/v1/bm25", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	newRouter().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `"hits":[]`) {
+		t.Fatalf("expected empty JSON array hits:[], got %s", rec.Body.String())
+	}
+
+	tooMany := BM25Request{
+		Query:     "test",
+		Documents: make([]BM25Doc, 5001),
+	}
+	bigBody, _ := json.Marshal(tooMany)
+	reqBig := httptest.NewRequest(http.MethodPost, "/v1/bm25", bytes.NewReader(bigBody))
+	recBig := httptest.NewRecorder()
+	newRouter().ServeHTTP(recBig, reqBig)
+	if recBig.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for >5000 docs, got %d", recBig.Code)
+	}
+}
+
+func TestSplitChunksSmallChunkClampsOverlap(t *testing.T) {
+	chunks := splitChunks(strings.Repeat("word ", 60), "small.txt", 1, "", 100, 999)
+	if len(chunks) < 2 {
+		t.Fatalf("expected multiple chunks with clamped overlap, got %d", len(chunks))
+	}
+}
