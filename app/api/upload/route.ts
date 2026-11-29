@@ -166,7 +166,7 @@ export async function POST(req: Request) {
           const text = await file.text();
           docs = [new Document({ pageContent: text, metadata: { source: file.name } })];
         } else {
-          console.warn(`[Upload] Unsupported file type: ${extension}. Skipping.`);
+          console.warn(`[Upload] Unsupported file type: ${sanitizeLog(extension).replace(/[\r\n]+/g, " ")}. Skipping.`);
           skippedFiles.push(file.name);
           continue;
         }

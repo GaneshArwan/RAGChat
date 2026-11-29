@@ -138,7 +138,8 @@ export async function POST(req: Request) {
     // Deterministic Sort to maximize Cache Hit Rate (UCO)
     const sortedActiveFiles = [...activeFilenames].sort((a, b) => a.localeCompare(b));
 
-    console.log(`[Chat] Incoming: provider=${config.provider}, model=${config.modelId}, activeFiles=${sortedActiveFiles.length}`);
+    const safeModelId = sanitizeLog(config.modelId).replace(/[\r\n]+/g, " ");
+    console.log(`[Chat] Incoming: provider=${config.provider}, model=${safeModelId}, activeFiles=${sortedActiveFiles.length}`);
 
     return createUIMessageStreamResponse({
       stream: createUIMessageStream({
@@ -157,6 +158,7 @@ export async function POST(req: Request) {
             console.log(`[Chat] Vector Store (${config.vectorStoreProvider || "chroma"}) query starting for tenant=${tenantId} (${auth.authMode})...`);
             const adapter = getVectorStoreAdapter({
               ...embeddingConfig,
+              tenantId,
               embeddingBaseUrl,
             } as AppConfig);
 
@@ -203,7 +205,7 @@ export async function POST(req: Request) {
               const rawSystem = groundingPrompt(contextText);
 
               // Unified Caching Logic (AI SDK v6 providerOptions)
-              const cacheResult = await wrapWithProviderCache(messages, rawSystem, config);
+              const cacheResult = await wrapWithProviderCache(messages, rawSystem, { ...config, tenantId });
               systemPrompt = cacheResult.system;
               messages = cacheResult.messages;
               providerOptions = cacheResult.providerOptions;

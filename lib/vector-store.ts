@@ -7,7 +7,7 @@ import { AppConfig, canUseServerEnvCreds, validateSafeUrl } from "./config";
 import { getEmbeddings, getChromaClient, getChromaUrl } from "./embeddings";
 import { hasDocumentAccess } from "./security";
 import { sanitizeLog } from "./validation";
-import { readResponseJsonBounded, safeFetch } from "./connectors/types";
+import { encodePathSegment, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch } from "./connectors/types";
 
 export interface IVectorStoreAdapter {
   provider: "chroma" | "qdrant" | "pinecone";
@@ -219,6 +219,7 @@ export class QdrantAdapter implements IVectorStoreAdapter {
   private isClientUrl: boolean;
   private apiKey?: string;
   private collection: string;
+  private encodedCollection: string;
 
   constructor(config?: AppConfig) {
     this.config = config;
@@ -232,19 +233,12 @@ export class QdrantAdapter implements IVectorStoreAdapter {
     if (!rawUrl) {
       throw new Error("Valid Qdrant URL is required");
     }
-    try {
-      const parsed = new URL(rawUrl);
-      if (!["http:", "https:"].includes(parsed.protocol)) {
-        throw new Error("Invalid Qdrant protocol");
-      }
-    } catch {
-      throw new Error("Valid Qdrant URL is required");
-    }
-    this.url = rawUrl.replace(/\/+$/, "");
+    this.url = normalizeCleanBaseUrl(rawUrl, "Qdrant URL");
     this.apiKey =
       config?.vectorStoreApiKey ||
       (canUseServerEnvCreds(clientUrl, envUrl) ? process.env.QDRANT_API_KEY : undefined);
     this.collection = config?.vectorStoreIndex || "rag-chat";
+    this.encodedCollection = encodePathSegment(this.collection, "Qdrant collection");
   }
 
   private headers(): Record<string, string> {
@@ -267,19 +261,21 @@ export class QdrantAdapter implements IVectorStoreAdapter {
   }
 
   private async ensureCollection(vectorSize: number) {
-    const check = await this.fetchQdrant(`/collections/${encodeURIComponent(this.collection)}`, undefined, 10000);
+    const check = await this.fetchQdrant(`/collections/${this.encodedCollection}`, undefined, 10000);
+    await check.body?.cancel().catch(() => {});
     if (check.ok) return;
     if (check.status !== 404) {
       throw new Error(`Qdrant collection check failed (${check.status})`);
     }
     const createRes = await this.fetchQdrant(
-      `/collections/${encodeURIComponent(this.collection)}`,
+      `/collections/${this.encodedCollection}`,
       {
         method: "PUT",
         body: JSON.stringify({ vectors: { size: vectorSize, distance: "Cosine" } }),
       },
       10000
     );
+    await createRes.body?.cancel().catch(() => {});
     if (!createRes.ok) {
       throw new Error(`Failed to create Qdrant collection (${createRes.status})`);
     }
@@ -303,13 +299,14 @@ export class QdrantAdapter implements IVectorStoreAdapter {
     for (let i = 0; i < points.length; i += 100) {
       const batch = points.slice(i, i + 100);
       const res = await this.fetchQdrant(
-        `/collections/${encodeURIComponent(this.collection)}/points?wait=true`,
+        `/collections/${this.encodedCollection}/points?wait=true`,
         {
           method: "PUT",
           body: JSON.stringify({ points: batch }),
         },
         30000
       );
+      await res.body?.cancel().catch(() => {});
       if (!res.ok) {
         throw new Error(`Qdrant upsert failed (${res.status})`);
       }
@@ -328,7 +325,7 @@ export class QdrantAdapter implements IVectorStoreAdapter {
     const vector = await embeddings.embedQuery(query);
 
     const res = await this.fetchQdrant(
-      `/collections/${encodeURIComponent(this.collection)}/points/search`,
+      `/collections/${this.encodedCollection}/points/search`,
       {
         method: "POST",
         body: JSON.stringify({
@@ -374,7 +371,7 @@ export class QdrantAdapter implements IVectorStoreAdapter {
     for (let page = 0; page < 20 && docs.length < limit; page++) {
       const pageLimit = Math.min(250, limit - docs.length);
       const res = await this.fetchQdrant(
-        `/collections/${encodeURIComponent(this.collection)}/points/scroll`,
+        `/collections/${this.encodedCollection}/points/scroll`,
         {
           method: "POST",
           body: JSON.stringify({
@@ -415,7 +412,7 @@ export class QdrantAdapter implements IVectorStoreAdapter {
     let offset: any = undefined;
     for (let page = 0; page < 20; page++) {
       const res = await this.fetchQdrant(
-        `/collections/${encodeURIComponent(this.collection)}/points/scroll`,
+        `/collections/${this.encodedCollection}/points/scroll`,
         {
           method: "POST",
           body: JSON.stringify({
@@ -448,7 +445,7 @@ export class QdrantAdapter implements IVectorStoreAdapter {
 
   async deleteByFilename(filename: string, tenantId: string): Promise<void> {
     const res = await this.fetchQdrant(
-      `/collections/${encodeURIComponent(this.collection)}/points/delete?wait=true`,
+      `/collections/${this.encodedCollection}/points/delete?wait=true`,
       {
         method: "POST",
         body: JSON.stringify({
@@ -462,6 +459,7 @@ export class QdrantAdapter implements IVectorStoreAdapter {
       },
       15000
     );
+    await res.body?.cancel().catch(() => {});
     if (!res.ok) {
       throw new Error(`Qdrant delete failed (${res.status})`);
     }
@@ -469,6 +467,7 @@ export class QdrantAdapter implements IVectorStoreAdapter {
 
   async healthCheck(): Promise<boolean> {
     const res = await this.fetchQdrant(`/healthz`, undefined, 5000);
+    await res.body?.cancel().catch(() => {});
     return res.ok;
   }
 }
@@ -492,7 +491,7 @@ export class PineconeAdapter implements IVectorStoreAdapter {
       throw new Error("Valid Pinecone index host URL and API key are required");
     }
     this.isClientUrl = Boolean(clientUrl);
-    this.host = rawHost.replace(/\/+$/, "");
+    this.host = normalizeCleanBaseUrl(rawHost, "Pinecone URL");
     this.apiKey = apiKey;
   }
 
@@ -564,6 +563,7 @@ export class PineconeAdapter implements IVectorStoreAdapter {
           },
           30000
         );
+        await res.body?.cancel().catch(() => {});
         if (!res.ok) {
           throw new Error(`Pinecone upsert failed (${res.status})`);
         }
@@ -785,6 +785,7 @@ export class PineconeAdapter implements IVectorStoreAdapter {
       },
       5000
     );
+    await res.body?.cancel().catch(() => {});
     return res.ok;
   }
 }

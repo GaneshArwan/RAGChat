@@ -13,6 +13,8 @@ import { deleteGraphByDoc } from "@/lib/graph-rag";
  * Supports tenant-isolated, RBAC-scoped listing and deleting of indexed documents.
  */
 
+const ALLOWED_VECTOR_PROVIDERS = new Set(["chroma", "qdrant", "pinecone"]);
+
 export async function GET(req: Request) {
   try {
     const ip = getClientIp(req);
@@ -40,7 +42,11 @@ export async function GET(req: Request) {
     }
     const tenantId = auth.tenantId;
     const userRoles = auth.roles;
-    const vectorStoreProvider = (searchParams.get("vectorStoreProvider") || resolveDefaultVectorStoreProvider()) as "chroma" | "qdrant" | "pinecone";
+    const requestedProvider = searchParams.get("vectorStoreProvider");
+    if (requestedProvider && !ALLOWED_VECTOR_PROVIDERS.has(requestedProvider)) {
+      return NextResponse.json({ error: "Invalid vectorStoreProvider" }, { status: 400 });
+    }
+    const vectorStoreProvider = (requestedProvider || resolveDefaultVectorStoreProvider()) as "chroma" | "qdrant" | "pinecone";
     const vectorStoreUrl = searchParams.get("vectorStoreUrl") || undefined;
     const vectorStoreApiKey = req.headers.get("x-vector-store-key") || undefined;
     const vectorStoreIndex = searchParams.get("vectorStoreIndex") || undefined;

@@ -46,7 +46,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const adapter = getVectorStoreAdapter(config);
+    const adapter = getVectorStoreAdapter({ ...config, tenantId: auth.tenantId });
     const accessibleDocs = await adapter.listDocuments(auth.tenantId, auth.roles);
     const accessibleSet = new Set(accessibleDocs);
     const filenames = activeFilenames && activeFilenames.length > 0

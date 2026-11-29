@@ -1034,3 +1034,45 @@ test("loop sweep 11 hardening: Unicode dollar-quote SQL and Qdrant listDocuments
     await new Promise((resolve) => srv.close(resolve));
   }
 });
+
+test("loop sweep 12 hardening: Qdrant/Pinecone URL & collection traversal guards, ConfigSchema modelId CRLF", () => {
+  assert.throws(
+    () =>
+      vectorStore.getVectorStoreAdapter({
+        provider: "openai",
+        modelId: "gpt-4o-mini",
+        vectorStoreProvider: "qdrant",
+        vectorStoreUrl: "https://qdrant.example.com",
+        vectorStoreIndex: "..",
+      }),
+    /Invalid Qdrant collection/
+  );
+  assert.throws(
+    () =>
+      vectorStore.getVectorStoreAdapter({
+        provider: "openai",
+        modelId: "gpt-4o-mini",
+        vectorStoreProvider: "qdrant",
+        vectorStoreUrl: "https://qdrant.example.com?x=1",
+      }),
+    /query parameters or fragments/
+  );
+  assert.throws(
+    () =>
+      vectorStore.getVectorStoreAdapter({
+        provider: "openai",
+        modelId: "gpt-4o-mini",
+        vectorStoreProvider: "pinecone",
+        vectorStoreUrl: "https://idx.svc.pinecone.io#frag",
+        vectorStoreApiKey: "k",
+      }),
+    /query parameters or fragments/
+  );
+  assert.equal(
+    config.ConfigSchema.safeParse({
+      provider: "openai",
+      modelId: "gpt-4o\n[AUDIT] forged",
+    }).success,
+    false
+  );
+});

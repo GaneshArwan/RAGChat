@@ -171,7 +171,7 @@ const OptionalProvider = z.union([ProviderSchema, z.literal("")]).optional().tra
 export const ConfigSchema = z.object({
   provider: ProviderSchema,
   apiKey: z.string().optional(),
-  modelId: z.string().min(1),
+  modelId: z.string().min(1).max(128).regex(/^[^\r\n]+$/),
   baseUrl: z.string().optional(),
   
   // Embedding Overrides

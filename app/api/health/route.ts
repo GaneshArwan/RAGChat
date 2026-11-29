@@ -10,6 +10,8 @@ import { recordAuditEvent } from "@/lib/security";
  * Verifies connectivity to the active vector store (ChromaDB, Qdrant, or Pinecone).
  */
 
+const ALLOWED_VECTOR_PROVIDERS = new Set(["chroma", "qdrant", "pinecone"]);
+
 export async function GET(req: Request) {
   const ip = getClientIp(req);
   if (!await rateLimit(ip, undefined, 60, 60000, "health")) {
@@ -18,7 +20,11 @@ export async function GET(req: Request) {
 
   const { searchParams } = new URL(req.url);
   const defaultProvider = resolveDefaultVectorStoreProvider();
-  const vectorStoreProvider = (searchParams.get("vectorStoreProvider") || defaultProvider) as "chroma" | "qdrant" | "pinecone";
+  const requestedProvider = searchParams.get("vectorStoreProvider");
+  if (requestedProvider && !ALLOWED_VECTOR_PROVIDERS.has(requestedProvider)) {
+    return NextResponse.json({ error: "Invalid vectorStoreProvider" }, { status: 400 });
+  }
+  const vectorStoreProvider = (requestedProvider || defaultProvider) as "chroma" | "qdrant" | "pinecone";
   const vectorStoreUrl = searchParams.get("vectorStoreUrl") || undefined;
   if (vectorStoreUrl && process.env.RAGCHAT_JWT_SECRET) {
     const auth = resolveAuthContext(req);
