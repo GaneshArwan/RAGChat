@@ -81,9 +81,13 @@ var (
 	tokenRe    = regexp.MustCompile(`[a-z0-9_-]+`)
 	stopTokens = map[string]bool{
 		"a": true, "an": true, "and": true, "are": true, "as": true, "at": true,
-		"be": true, "by": true, "for": true, "from": true, "has": true, "in": true,
-		"is": true, "it": true, "of": true, "on": true, "or": true, "that": true,
-		"the": true, "to": true, "was": true, "were": true, "with": true, "not": true,
+		"be": true, "by": true, "can": true, "could": true, "did": true, "do": true,
+		"does": true, "for": true, "from": true, "has": true, "he": true, "how": true,
+		"in": true, "is": true, "it": true, "its": true, "not": true, "of": true,
+		"on": true, "or": true, "should": true, "that": true, "the": true, "these": true,
+		"this": true, "those": true, "to": true, "was": true, "were": true, "what": true,
+		"when": true, "where": true, "which": true, "who": true, "whom": true, "why": true,
+		"will": true, "with": true, "would": true,
 	}
 )
 

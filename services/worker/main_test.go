@@ -236,3 +236,18 @@ func TestRedactPIIApiKeyContainingDigitsNotSplit(t *testing.T) {
 		t.Fatalf("API key leaked partial characters: %s", out)
 	}
 }
+
+func TestBM25FiltersQuestionStopwords(t *testing.T) {
+	req := BM25Request{
+		Query: "How does this work?",
+		Documents: []BM25Doc{
+			{ID: "stoponly", Content: "how does this can should where what which who"},
+			{ID: "real", Content: "AlphaEngine work architecture"},
+		},
+		Limit: 10,
+	}
+	hits := scoreBM25(req)
+	if len(hits) != 1 || hits[0].ID != "real" {
+		t.Fatalf("expected only 'real' hit after filtering stopwords, got %+v", hits)
+	}
+}

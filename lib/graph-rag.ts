@@ -38,7 +38,14 @@ function ensureGraphHydrated(): void {
     const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, GraphEdge[]>;
     graphStore.clear();
     for (const [tenant, edges] of Object.entries(raw || {})) {
-      if (Array.isArray(edges)) graphStore.set(tenant, edges.slice(-MAX_EDGES_PER_TENANT));
+      if (Array.isArray(edges) && edges.length > 0) {
+        graphStore.set(tenant, edges.slice(-MAX_EDGES_PER_TENANT));
+      }
+    }
+    while (graphStore.size > MAX_GRAPH_SCOPES) {
+      const oldestKey = graphStore.keys().next().value;
+      if (!oldestKey) break;
+      graphStore.delete(oldestKey);
     }
   } catch {
     // Keep empty in-memory graph when state file is unreadable
@@ -126,8 +133,9 @@ export function extractGraphTriples(
 ): GraphEdge[] {
   const edges: GraphEdge[] = [];
   const edgeKeys = new Set<string>();
-  const sentences = text
-    .split(/(?<=[.!?\n])\s+/)
+  const cleanedText = text.replace(/^\[Document:\s[^\]]*\](?:\r?\n|$)/gim, "");
+  const sentences = cleanedText
+    .split(/\r?\n+|(?<=[.!?])\s+/)
     .map((s) => s.trim())
     .filter((s) => s.length >= 12)
     .slice(0, 120);
@@ -151,36 +159,80 @@ export function extractGraphTriples(
   return edges;
 }
 
+function graphEdgeKey(edge: GraphEdge): string {
+  return `${edge.source.toLowerCase()}|${edge.relation}|${edge.target.toLowerCase()}|${edge.docName}`;
+}
+
 export function indexGraphFromDocs(docs: Document[], tenantId: string, storeKey?: string): number {
   ensureGraphHydrated();
   const safeTenant = tenantId || "default";
   const scopeKey = makeGraphScopeKey(safeTenant, storeKey);
-  if (!graphStore.has(scopeKey) && graphStore.size >= MAX_GRAPH_SCOPES) {
-    const oldestKey = graphStore.keys().next().value;
-    if (oldestKey) graphStore.delete(oldestKey);
-  }
 
   const existing = graphStore.get(scopeKey) || [];
-  const incomingDocNames = new Set(
-    docs.map((d) => String(d.metadata?.filename || d.metadata?.source || "unknown"))
-  );
-
-  // Replace stale triples for updated documents
-  const retained = existing.filter((e) => !incomingDocNames.has(e.docName));
-  const newEdges: GraphEdge[] = [];
-
-  const docLimit = Math.min(docs.length, 200);
-  for (let i = 0; i < docLimit; i++) {
-    const doc = docs[i];
+  const byDoc = new Map<string, Document[]>();
+  for (const doc of docs) {
     const docName = String(doc.metadata?.filename || doc.metadata?.source || "unknown");
+    const bucket = byDoc.get(docName);
+    if (bucket) bucket.push(doc);
+    else byDoc.set(docName, [doc]);
+  }
+  const orderedDocs: Document[] = [];
+  const docQueues = Array.from(byDoc.values());
+  let idxInQueue = 0;
+  while (orderedDocs.length < 200) {
+    let pushed = false;
+    for (const q of docQueues) {
+      if (idxInQueue < q.length) {
+        orderedDocs.push(q[idxInQueue]);
+        pushed = true;
+        if (orderedDocs.length >= 200) break;
+      }
+    }
+    if (!pushed) break;
+    idxInQueue++;
+  }
+
+  const newEdges: GraphEdge[] = [];
+  const seenNew = new Set<string>();
+  const processedDocNames = new Set<string>();
+
+  for (const doc of orderedDocs) {
+    const docName = String(doc.metadata?.filename || doc.metadata?.source || "unknown");
+    processedDocNames.add(docName);
     const allowedRoles = doc.metadata?.allowedRoles ? String(doc.metadata.allowedRoles) : undefined;
     const extracted = extractGraphTriples(doc.pageContent, docName, safeTenant, allowedRoles);
-    newEdges.push(...extracted);
+    for (const edge of extracted) {
+      const k = graphEdgeKey(edge);
+      if (seenNew.has(k)) continue;
+      seenNew.add(k);
+      newEdges.push(edge);
+      if (newEdges.length >= MAX_EDGES_PER_TENANT) break;
+    }
     if (newEdges.length >= MAX_EDGES_PER_TENANT) break;
   }
 
-  const combined = [...retained, ...newEdges].slice(-MAX_EDGES_PER_TENANT);
-  graphStore.set(scopeKey, combined);
+  // Replace stale triples only for documents actually indexed in this pass
+  const retained = existing.filter((e) => !processedDocNames.has(e.docName));
+  const combinedAll: GraphEdge[] = [];
+  const seenCombined = new Set<string>();
+  for (const edge of [...retained, ...newEdges]) {
+    const k = graphEdgeKey(edge);
+    if (seenCombined.has(k)) continue;
+    seenCombined.add(k);
+    combinedAll.push(edge);
+  }
+  const combined = combinedAll.slice(-MAX_EDGES_PER_TENANT);
+  if (combined.length === 0) {
+    graphStore.delete(scopeKey);
+  } else {
+    graphStore.delete(scopeKey);
+    while (graphStore.size >= MAX_GRAPH_SCOPES) {
+      const oldestKey = graphStore.keys().next().value;
+      if (!oldestKey) break;
+      graphStore.delete(oldestKey);
+    }
+    graphStore.set(scopeKey, combined);
+  }
   persistGraphState();
   return newEdges.length;
 }
@@ -190,11 +242,31 @@ export function deleteGraphByDoc(docName: string, tenantId: string, storeKey?: s
   const scopeKey = makeGraphScopeKey(tenantId, storeKey);
   const existing = graphStore.get(scopeKey);
   if (!existing) return;
-  graphStore.set(
-    scopeKey,
-    existing.filter((e) => e.docName !== docName)
-  );
+  const remaining = existing.filter((e) => e.docName !== docName);
+  if (remaining.length === 0) {
+    graphStore.delete(scopeKey);
+  } else {
+    graphStore.set(scopeKey, remaining);
+  }
   persistGraphState();
+}
+
+const QUERY_STOPWORDS = new Set([
+  "a", "an", "the", "and", "or", "but", "not", "for", "nor", "with", "from", "into", "onto",
+  "upon", "over", "under", "about", "after", "before", "between", "during", "through",
+  "without", "within", "are", "is", "am", "was", "were", "be", "been", "being", "have",
+  "has", "had", "do", "does", "did", "can", "could", "will", "would", "shall", "should",
+  "may", "might", "must", "what", "which", "who", "whom", "whose", "when", "where", "why",
+  "how", "this", "that", "these", "those", "it", "its", "he", "him", "his", "she", "her",
+  "hers", "they", "them", "their", "theirs", "we", "us", "our", "ours", "you", "your",
+  "yours", "there", "here", "than", "then", "some", "any", "all", "each", "both", "more",
+  "most", "other", "such", "only", "just", "also", "very",
+]);
+
+function matchesEntityTerm(entityLower: string, term: string): boolean {
+  if (entityLower === term) return true;
+  const tokens = entityLower.split(/[^a-z0-9_-]+/).filter(Boolean);
+  return tokens.some((tok) => tok === term || (term.length >= 4 && tok.startsWith(term)));
 }
 
 export function queryGraphContext(
@@ -230,23 +302,30 @@ export function queryGraphContext(
     query
       .toLowerCase()
       .split(/[^a-z0-9_-]+/)
-      .filter((t) => t.length >= 3)
+      .filter((t) => t.length >= 3 && !QUERY_STOPWORDS.has(t))
   );
   const queryEntities = extractEntities(query).map((e) => e.toLowerCase());
-  for (const qe of queryEntities) queryTerms.add(qe);
+  for (const qe of queryEntities) {
+    if (!QUERY_STOPWORDS.has(qe)) queryTerms.add(qe);
+  }
 
-  // Hop 1: direct entity/term hits
+  // Hop 1: direct entity/term hits (deduplicated)
   const hop1: GraphEdge[] = [];
+  const seen = new Set<string>();
   const neighborhood = new Set<string>();
   const matchedEntities = new Set<string>();
 
   for (const edge of scopedEdges) {
     const srcL = edge.source.toLowerCase();
     const tgtL = edge.target.toLowerCase();
-    const hitSrc = [...queryTerms].some((t) => srcL.includes(t));
-    const hitTgt = [...queryTerms].some((t) => tgtL.includes(t));
+    const hitSrc = [...queryTerms].some((t) => matchesEntityTerm(srcL, t));
+    const hitTgt = [...queryTerms].some((t) => matchesEntityTerm(tgtL, t));
     if (hitSrc || hitTgt) {
-      hop1.push(edge);
+      const k = graphEdgeKey(edge);
+      if (!seen.has(k)) {
+        seen.add(k);
+        hop1.push(edge);
+      }
       neighborhood.add(srcL);
       neighborhood.add(tgtL);
       if (hitSrc) matchedEntities.add(edge.source);
@@ -256,11 +335,10 @@ export function queryGraphContext(
 
   // Hop 2: 1-hop graph neighborhood expansion
   const combined = [...hop1];
-  const seen = new Set(hop1.map((e) => `${e.source}|${e.relation}|${e.target}|${e.docName}`));
 
   for (const edge of scopedEdges) {
     if (combined.length >= limit) break;
-    const key = `${edge.source}|${edge.relation}|${edge.target}|${edge.docName}`;
+    const key = graphEdgeKey(edge);
     if (seen.has(key)) continue;
     if (neighborhood.has(edge.source.toLowerCase()) || neighborhood.has(edge.target.toLowerCase())) {
       seen.add(key);

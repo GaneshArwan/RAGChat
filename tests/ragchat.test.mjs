@@ -2250,3 +2250,100 @@ test("loop sweep 28: TLS SNI IP guard, safeFetch POST redirect protection, and Q
     await new Promise((resolve) => sinkSrv.close(resolve));
   }
 });
+
+test("loop sweep 29: GraphRAG header stripping, dedupe, LRU/empty-scope cleanup, stopword guard, and job queue cap", async () => {
+  // 1. Chunk header stripping + real entity extraction
+  const { chunks } = await chunking.chunkDocumentsWithContext(
+    [new Document({ pageContent: "# System Architecture\nAlphaService connects to PostgresDB and uses RedisCache." })],
+    "arch.md",
+    { tenantId: "tenant-sweep29" }
+  );
+  graphRag.indexGraphFromDocs(chunks, "tenant-sweep29", "chroma:rag-chat");
+  const realHits = graphRag.queryGraphContext("What does AlphaService connect to?", "tenant-sweep29", ["arch.md"], 10, ["member"], "chroma:rag-chat");
+  assert.ok(realHits.edges.length >= 1);
+  assert.ok(realHits.edges.some(e => e.source === "AlphaService" || e.target === "PostgresDB"));
+  const bogusHits = graphRag.queryGraphContext("What is on this page of the document?", "tenant-sweep29", ["arch.md"], 10, ["member"], "chroma:rag-chat");
+  assert.equal(bogusHits.edges.length, 0);
+
+  // 2. Cross-chunk + hop1 deduplication & multi-doc round-robin preservation past 200 chunks
+  const dupChunks = Array.from({ length: 10 }, (_, idx) =>
+    new Document({
+      pageContent: `[Document: payments.md | Page: ${idx + 1} | Section: Payments]\nPaymentsGateway connects to FraudEngine.`,
+      metadata: { filename: "payments.md", tenantId: "tenant-sweep29-dedupe" },
+    })
+  );
+  graphRag.indexGraphFromDocs(dupChunks, "tenant-sweep29-dedupe", "chroma:rag-chat");
+  const deduped = graphRag.queryGraphContext("PaymentsGateway", "tenant-sweep29-dedupe", ["payments.md"], 10, ["member"], "chroma:rag-chat");
+  assert.equal(deduped.edges.length, 1);
+
+  graphRag.indexGraphFromDocs(
+    [new Document({ pageContent: "BillingCore depends on StripeVault.", metadata: { filename: "billing.md" } })],
+    "tenant-sweep29-fair",
+    "chroma:rag-chat"
+  );
+  const bigBatch = [
+    ...Array.from({ length: 205 }, (_, i) =>
+      new Document({ pageContent: `WorkerNode${i} calls QueueBus${i}.`, metadata: { filename: "big.md" } })
+    ),
+    new Document({ pageContent: "BillingCore depends on StripeVault.", metadata: { filename: "billing.md" } }),
+  ];
+  graphRag.indexGraphFromDocs(bigBatch, "tenant-sweep29-fair", "chroma:rag-chat");
+  const fairHits = graphRag.queryGraphContext("BillingCore", "tenant-sweep29-fair", ["billing.md"], 10, ["member"], "chroma:rag-chat");
+  assert.equal(fairHits.edges.length, 1);
+
+  // 3. Empty scope deletion + LRU refresh prevents active scope eviction
+  graphRag.indexGraphFromDocs(
+    [new Document({ pageContent: "HotGateway connects to HotStore.", metadata: { filename: "hot.md" } })],
+    "hot-tenant-29",
+    "chroma:rag-chat"
+  );
+  for (let i = 0; i < 200; i++) {
+    const sk = `chroma:ephemeral-${i}`;
+    graphRag.indexGraphFromDocs(
+      [new Document({ pageContent: `TempNode${i} calls TempSink${i}.`, metadata: { filename: "tmp.md" } })],
+      "hot-tenant-29",
+      sk
+    );
+    if (i === 190) {
+      graphRag.indexGraphFromDocs(
+        [new Document({ pageContent: "HotGateway connects to HotStore.", metadata: { filename: "hot.md" } })],
+        "hot-tenant-29",
+        "chroma:rag-chat"
+      );
+    }
+    graphRag.deleteGraphByDoc("tmp.md", "hot-tenant-29", sk);
+  }
+  assert.equal(graphRag.getGraphStats("hot-tenant-29", "chroma:rag-chat").edgeCount, 1);
+
+  // 4. Stopword filtering prevents bogus substring entity matches
+  graphRag.indexGraphFromDocs(
+    [new Document({ pageContent: "Cloudflare connects to Prometheus. Terraform manages Salesforce.", metadata: { filename: "infra.md" } })],
+    "tenant-sweep29-sw",
+    "chroma:rag-chat"
+  );
+  const swHits = graphRag.queryGraphContext("What are the plans for billing?", "tenant-sweep29-sw", ["infra.md"], 10, ["member"], "chroma:rag-chat");
+  assert.equal(swHits.edges.length, 0);
+
+  // 5. enqueueIngestJob queue saturation does not evict active running/queued jobs
+  let releaseHeld;
+  const heldGate = new Promise((r) => { releaseHeld = r; });
+  const activeIds = [];
+  for (let i = 0; i < 53; i++) {
+    const j = jobs.enqueueIngestJob("tenant-cap-29", "api", async () => {
+      await heldGate;
+      return { indexedFiles: ["a.txt"], chunkCount: 1, redactions: 0 };
+    });
+    activeIds.push(j.id);
+  }
+  for (let i = 0; i < 205; i++) {
+    const overflow = jobs.enqueueIngestJob("tenant-cap-29", "api", async () => ({
+      indexedFiles: [], chunkCount: 0, redactions: 0,
+    }));
+    assert.equal(overflow.status, "failed");
+  }
+  for (const id of activeIds) {
+    assert.ok(jobs.getJob(id) !== null, `Active job ${id} was evicted by overflow rejections`);
+  }
+  releaseHeld();
+  await new Promise((r) => setTimeout(r, 50));
+});

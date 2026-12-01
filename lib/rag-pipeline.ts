@@ -448,8 +448,8 @@ export async function executeRetrievalPipeline(params: {
 
   if (useAgentic) {
     subQueries = await decomposeQuery(rawQuery, messages, config);
-    standaloneQuery = subQueries[0] || rawQuery;
-    wasRewritten = subQueries.length > 1 || standaloneQuery.toLowerCase() !== rawQuery.toLowerCase();
+    standaloneQuery = subQueries.length === 1 ? subQueries[0] : rawQuery;
+    wasRewritten = subQueries.length > 1 || (subQueries[0]?.toLowerCase() ?? "") !== rawQuery.toLowerCase();
   } else if (useRewrite) {
     const rw = await rewriteAndExpandQuery(messages, config);
     subQueries = rw.queries;
@@ -466,16 +466,17 @@ export async function executeRetrievalPipeline(params: {
   );
   tracer.end("denseMs");
 
-  let bm25Docs: Document[] = [];
+  let bm25Lists: Document[][] = [];
+  let bm25HitCount = 0;
   let allActiveDocs: Document[] = [];
   if (useHybrid) {
     tracer.start("bm25Ms");
     allActiveDocs = await adapter.getAllByFilenames(filenames, tenantId, userRoles, 2000);
     const bm25Queries = useAgentic ? subQueries : [standaloneQuery];
-    const bm25Lists = await Promise.all(
+    bm25Lists = await Promise.all(
       bm25Queries.map(q => bm25ViaWorkerOrLocal(q, allActiveDocs, 15))
     );
-    bm25Docs = dedupeDocs(bm25Lists.flat()).slice(0, 20);
+    bm25HitCount = dedupeDocs(bm25Lists.flat()).length;
     tracer.end("bm25Ms");
   }
 
@@ -485,7 +486,9 @@ export async function executeRetrievalPipeline(params: {
   let denseHitCount = filteredDenseLists.reduce((sum, list) => sum + list.length, 0);
 
   const rankedLists: Document[][] = [...filteredDenseLists.filter(l => l.length > 0)];
-  if (bm25Docs.length > 0) rankedLists.push(bm25Docs);
+  for (const bList of bm25Lists) {
+    if (bList.length > 0) rankedLists.push(bList);
+  }
   if (rankedLists.length === 0 && denseRawLists[0]?.length > 0) {
     rankedLists.push(denseRawLists[0].slice(0, topK).map(([doc]) => doc));
   }
@@ -536,7 +539,8 @@ export async function executeRetrievalPipeline(params: {
   let graphHits = 0;
   if (config.useGraphRag) {
     const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
-    const graphResult = queryGraphContext(standaloneQuery || rawQuery, tenantId, filenames, 10, userRoles, storeKey);
+    const graphQuery = useAgentic ? [rawQuery, ...subQueries].join(" ") : (standaloneQuery || rawQuery);
+    const graphResult = queryGraphContext(graphQuery, tenantId, filenames, 10, userRoles, storeKey);
     graphHits = graphResult.edges.length;
     if (graphResult.summary) {
       finalDocs.unshift(
@@ -563,7 +567,7 @@ export async function executeRetrievalPipeline(params: {
     rewrittenQuery: standaloneQuery,
     wasRewritten,
     denseHits: denseHitCount,
-    bm25Hits: bm25Docs.length,
+    bm25Hits: bm25HitCount,
     graphHits,
     reranked: rerankResult.reranked,
     hops,

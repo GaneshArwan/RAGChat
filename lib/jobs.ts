@@ -321,9 +321,23 @@ export function enqueueIngestJob(
     redactions: 0,
   };
 
+  if (pendingJobQueue.length >= MAX_PENDING_QUEUE) {
+    job.status = "failed";
+    job.error = "Job queue capacity reached; try again later";
+    job.updatedAt = new Date().toISOString();
+    return job;
+  }
+
   if (jobRegistry.size >= MAX_JOBS) {
-    const oldest = jobRegistry.keys().next().value;
-    if (oldest) jobRegistry.delete(oldest);
+    let evictId: string | undefined;
+    for (const [k, existing] of jobRegistry.entries()) {
+      if (existing.status === "completed" || existing.status === "failed") {
+        evictId = k;
+        break;
+      }
+    }
+    if (!evictId) evictId = jobRegistry.keys().next().value;
+    if (evictId) jobRegistry.delete(evictId);
   }
   jobRegistry.set(id, job);
 
@@ -353,13 +367,6 @@ export function enqueueIngestJob(
       }
     }
   };
-
-  if (pendingJobQueue.length >= MAX_PENDING_QUEUE) {
-    job.status = "failed";
-    job.error = "Job queue capacity reached; try again later";
-    job.updatedAt = new Date().toISOString();
-    return job;
-  }
 
   pendingJobQueue.push(runTask);
   pumpJobQueue();
