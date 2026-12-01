@@ -15,7 +15,7 @@ import { getEmbeddings } from "@/lib/embeddings";
 import { clampWriteRoles, getProtectedFilenames, normalizeRoles, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { getModelProvider } from "@/lib/models";
 import { resolveAuthContext } from "@/lib/auth";
-import { buildGroupDeltaContent, checkDeltaHash, cleanupStaleVersions, commitContentHashes, computeStoreKey, withDocumentLocks } from "@/lib/jobs";
+import { buildGroupDeltaContent, checkDeltaHash, cleanupStaleVersions, commitContentHashes, computeStoreKey, DistributedLockTimeoutError, withDocumentLocks } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp"]);
@@ -239,9 +239,14 @@ export async function POST(req: Request) {
       if (allDocs.length > 0) {
         getEmbeddings(config);
         await adapter.indexDocuments(allDocs);
-        await cleanupStaleVersions(tenantId, pendingHashes, adapter, ingestVersion);
+        const failedCleanup = await cleanupStaleVersions(tenantId, pendingHashes, adapter, ingestVersion);
         indexGraphFromDocs(allDocs, tenantId, storeKey);
-        commitContentHashes(tenantId, pendingHashes);
+        const cleanHashes = failedCleanup.size > 0
+          ? pendingHashes.filter(p => !failedCleanup.has(p.filename))
+          : pendingHashes;
+        if (cleanHashes.length > 0) {
+          commitContentHashes(tenantId, cleanHashes);
+        }
       }
       return null;
     });
@@ -274,6 +279,9 @@ export async function POST(req: Request) {
       redactions: totalRedactions,
     });
   } catch (error: any) {
+    if (error instanceof DistributedLockTimeoutError) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
     const msg = error?.message || "Failed to process documents";
     console.error("Upload error:", sanitizeLog(msg));
     const isClientError = /required|invalid|must be|must use|must not|prohibited|disallowed|blocked|unsupported|malformed|dedicated embedding/i.test(msg);

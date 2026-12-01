@@ -106,6 +106,13 @@ const gDocLocks = globalThis as unknown as {
 const documentLockChains: Map<string, Promise<void>> =
   gDocLocks.__ragchatDocLocks || (gDocLocks.__ragchatDocLocks = new Map());
 
+export class DistributedLockTimeoutError extends Error {
+  constructor(message = "Document is currently locked by another update; retry shortly") {
+    super(message);
+    this.name = "DistributedLockTimeoutError";
+  }
+}
+
 async function acquireDistributedRedisLocks(
   keys: string[]
 ): Promise<(() => Promise<void>) | null> {
@@ -127,7 +134,7 @@ async function acquireDistributedRedisLocks(
   client.on("error", () => {});
   const token = crypto.randomUUID();
   const acquired: string[] = [];
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + 15000;
   try {
     for (const key of keys) {
       const redisKey = `doclock:${key}`;
@@ -135,10 +142,10 @@ async function acquireDistributedRedisLocks(
       while (Date.now() < deadline) {
         ok = await client.set(redisKey, token, "PX", 30000, "NX");
         if (ok === "OK") break;
-        await new Promise((r) => setTimeout(r, 50));
+        await new Promise((r) => setTimeout(r, 100));
       }
       if (ok !== "OK") {
-        throw new Error("Distributed lock timeout");
+        throw new DistributedLockTimeoutError();
       }
       acquired.push(redisKey);
     }
@@ -152,12 +159,15 @@ async function acquireDistributedRedisLocks(
         client.disconnect();
       }
     };
-  } catch {
+  } catch (err) {
     const lua = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
     for (let i = acquired.length - 1; i >= 0; i--) {
       await client.eval(lua, 1, acquired[i], token).catch(() => {});
     }
     client.disconnect();
+    if (err instanceof DistributedLockTimeoutError) {
+      throw err;
+    }
     return null;
   }
 }
@@ -254,7 +264,7 @@ export function computeStoreKey(
   if (prov === "pgvector") {
     const idx = storeIndex?.trim() || "rag_chunks";
     const effUrl = normalizeStoreUrlForKey(
-      storeUrl?.trim() || process.env.PGVECTOR_URL || process.env.POSTGRES_URL
+      storeUrl?.trim() || process.env.PGVECTOR_URL
     );
     const urlSuffix = effUrl
       ? `:${crypto.createHash("sha256").update(effUrl, "utf8").digest("hex").slice(0, 12)}`
@@ -297,10 +307,17 @@ export async function cleanupStaleVersions(
   entries: Array<{ filename: string }>,
   adapter: IVectorStoreAdapter,
   ingestVersion: string
-): Promise<void> {
+): Promise<Set<string>> {
+  const failed = new Set<string>();
   for (const entry of entries) {
-    await adapter.deleteByFilename(entry.filename, tenantId, ingestVersion).catch(() => {});
+    try {
+      await adapter.deleteByFilename(entry.filename, tenantId, ingestVersion);
+    } catch (err: any) {
+      failed.add(entry.filename);
+      console.warn("[Jobs] Stale version cleanup failed:", sanitizeLog(err?.message || "Unknown error"));
+    }
   }
+  return failed;
 }
 
 export async function prepareStaleCleanup(

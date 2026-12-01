@@ -6,7 +6,7 @@ import { sanitizeLog, isSafeFilename, getClientIp, readRequestJsonBounded, Paylo
 import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
 import { recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
-import { clearContentHash, computeStoreKey, withDocumentLocks } from "@/lib/jobs";
+import { clearContentHash, computeStoreKey, DistributedLockTimeoutError, withDocumentLocks } from "@/lib/jobs";
 import { deleteGraphByDoc } from "@/lib/graph-rag";
 
 /**
@@ -111,8 +111,7 @@ export async function GET(req: Request) {
     if (
       vectorStoreProvider === "pgvector" &&
       !vectorStoreUrl &&
-      !process.env.PGVECTOR_URL &&
-      !process.env.POSTGRES_URL
+      !process.env.PGVECTOR_URL
     ) {
       return NextResponse.json({ documents: [] });
     }
@@ -251,6 +250,9 @@ export async function DELETE(req: Request) {
 
     return NextResponse.json({ message: `Successfully deleted ${filename}` });
   } catch (error: any) {
+    if (error instanceof DistributedLockTimeoutError) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
     const msg = error?.message || "Failed to delete document";
     console.error("[Documents] Delete error:", sanitizeLog(msg));
     const isClientError = /required|invalid|must be|must use|must not|prohibited|disallowed|blocked|unsupported|malformed/i.test(msg);

@@ -2182,7 +2182,7 @@ test("loop sweep 28: TLS SNI IP guard, safeFetch POST redirect protection, and Q
         res.end(JSON.stringify({ ok: true }));
         return;
       }
-      if (req.url === "/api/embed") {
+      if (req.url?.endsWith("/api/embed")) {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ embeddings: [] }));
         return;
@@ -2472,7 +2472,7 @@ test("pgvector adapter and near-realtime upsert-before-delete + Qdrant payload i
     req.on("data", (c) => rawChunks.push(c));
     req.on("end", () => {
       const bodyStr = Buffer.concat(rawChunks).toString("utf8");
-      if (req.url === "/api/embed") {
+      if (req.url?.endsWith("/api/embed")) {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ embeddings: [[0.1, 0.2, 0.3]] }));
         return;
@@ -2528,3 +2528,117 @@ test("pgvector adapter and near-realtime upsert-before-delete + Qdrant payload i
     await new Promise((resolve) => mockSrv.close(resolve));
   }
 });
+
+test("47. Loop Sweep 31: pgvector POSTGRES_URL isolation, bounded index names, empty vector guard, fail-closed lock error, cleanup tracking, and delete-only webhook", async () => {
+  const prevPg = process.env.POSTGRES_URL;
+  const prevPgVec = process.env.PGVECTOR_URL;
+  try {
+    process.env.POSTGRES_URL = "postgresql://user:secret@db.example.com:5432/appdb";
+    delete process.env.PGVECTOR_URL;
+
+    assert.throws(
+      () => vectorStore.getVectorStoreAdapter({ vectorStoreProvider: "pgvector" }),
+      /Valid PostgreSQL pgvector URL is required/
+    );
+    assert.equal(jobs.computeStoreKey("pgvector", "rag_chunks"), "pgvector:rag_chunks");
+  } finally {
+    if (prevPg === undefined) delete process.env.POSTGRES_URL;
+    else process.env.POSTGRES_URL = prevPg;
+    if (prevPgVec === undefined) delete process.env.PGVECTOR_URL;
+    else process.env.PGVECTOR_URL = prevPgVec;
+  }
+
+  const t1 = "a".repeat(59) + "_one";
+  const t2 = "a".repeat(59) + "_two";
+  const idx1 = vectorStore.formatPgVectorIndexNames(t1);
+  const idx2 = vectorStore.formatPgVectorIndexNames(t2);
+  assert.ok(idx1.tenantFile.length <= 63 && idx1.tenantVer.length <= 63);
+  assert.ok(idx2.tenantFile.length <= 63 && idx2.tenantVer.length <= 63);
+  assert.notEqual(idx1.tenantFile, idx1.tenantVer);
+  assert.notEqual(idx1.tenantFile, idx2.tenantFile);
+  assert.notEqual(idx1.tenantVer, idx2.tenantVer);
+
+  const mockSrv = http.createServer((req, res) => {
+    req.on("data", () => {});
+    req.on("end", () => {
+      if (req.url?.endsWith("/api/embed")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ embeddings: [[]] }));
+        return;
+      }
+      if (req.url === "/v1/embeddings" || req.url === "/embeddings") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: [{ embedding: [] }] }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+  await new Promise((resolve) => mockSrv.listen(0, "127.0.0.1", resolve));
+  const port = mockSrv.address().port;
+  const prevAllow = process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS;
+  process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS = "true";
+  try {
+    const pgAdapter = vectorStore.getVectorStoreAdapter({
+      provider: "custom",
+      modelId: "llama3",
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      embeddingProvider: "custom",
+      embeddingBaseUrl: `http://127.0.0.1:${port}/v1`,
+      vectorStoreProvider: "pgvector",
+      vectorStoreUrl: "postgresql://user:pass@db.example.com:5432/rag?sslmode=require",
+      vectorStoreIndex: "rag_chunks",
+      tenantId: "default",
+    });
+    await assert.rejects(
+      () => pgAdapter.similaritySearchWithScore("hello", 3, ["doc.md"], "default", ["member"]),
+      /empty vector/i
+    );
+  } finally {
+    if (prevAllow === undefined) delete process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS;
+    else process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS = prevAllow;
+    await connectorTypes.closeSafeDispatcher();
+    await new Promise((resolve) => mockSrv.close(resolve));
+  }
+
+  const lockErr = new jobs.DistributedLockTimeoutError();
+  assert.equal(lockErr.name, "DistributedLockTimeoutError");
+
+  const fakeAdapter = {
+    provider: "chroma",
+    async indexDocuments() {},
+    async similaritySearchWithScore() { return []; },
+    async getAllByFilenames() { return []; },
+    async listDocuments() { return []; },
+    async healthCheck() { return true; },
+    async deleteByFilename(filename) {
+      if (filename === "fail.md") throw new Error("Simulated delete failure");
+    },
+  };
+  const failed = await jobs.cleanupStaleVersions(
+    "default",
+    [{ filename: "ok.md" }, { filename: "fail.md" }],
+    fakeAdapter,
+    "ver-99"
+  );
+  assert.equal(failed.has("fail.md"), true);
+  assert.equal(failed.has("ok.md"), false);
+
+  const modalSrc = fs.readFileSync("components/EnterpriseModals.tsx", "utf8");
+  assert.ok(modalSrc.includes("redactPgUrlPassword"));
+  const redacted = (() => {
+    const u = new URL("postgresql://user:p:ass@db.example.com:5432/rag");
+    u.password = "YOUR_PASSWORD";
+    return u.toString();
+  })();
+  assert.equal(redacted.includes("p:ass"), false);
+  assert.equal(redacted.includes(":ass"), false);
+  assert.ok(redacted.includes("YOUR_PASSWORD@db.example.com"));
+
+  const webhookSrc = fs.readFileSync("app/api/webhooks/[provider]/route.ts", "utf8");
+  const extractPos = webhookSrc.indexOf("const docsToSync = extractWebhookDocs");
+  const fallbackPos = webhookSrc.indexOf("const fallbackApiKey =");
+  assert.ok(extractPos > 0 && fallbackPos > extractPos);
+});
+

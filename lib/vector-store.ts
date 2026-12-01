@@ -243,6 +243,26 @@ function assertValidEmbeddingVectors(vectors: unknown, expectedCount: number): n
 }
 
 const qdrantIndexedCollections = new Set<string>();
+const pgvectorEnsuredTables = new Set<string>();
+
+function addBoundedCacheKey(set: Set<string>, key: string, maxSize: number = 500): void {
+  if (set.size >= maxSize) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(key);
+}
+
+export function formatPgVectorIndexNames(table: string): { tenantFile: string; tenantVer: string } {
+  const base =
+    table.length <= 45
+      ? table
+      : `${table.slice(0, 36)}_${crypto.createHash("sha256").update(table, "utf8").digest("hex").slice(0, 8)}`;
+  return {
+    tenantFile: `idx_${base}_tenant_file`,
+    tenantVer: `idx_${base}_tenant_ver`,
+  };
+}
 
 export class QdrantAdapter implements IVectorStoreAdapter {
   provider: "qdrant" = "qdrant";
@@ -295,6 +315,7 @@ export class QdrantAdapter implements IVectorStoreAdapter {
   private async ensurePayloadIndexes() {
     const cacheKey = `${this.url}::${this.collection}`;
     if (qdrantIndexedCollections.has(cacheKey)) return;
+    let allOk = true;
     for (const fieldName of ["tenantId", "filename", "ingestVersion"]) {
       try {
         const idxRes = await this.fetchQdrant(
@@ -305,12 +326,17 @@ export class QdrantAdapter implements IVectorStoreAdapter {
           },
           5000
         );
+        if (!idxRes.ok && idxRes.status !== 409) {
+          allOk = false;
+        }
         await idxRes.body?.cancel().catch(() => {});
       } catch {
-        // Best-effort payload index creation
+        allOk = false;
       }
     }
-    qdrantIndexedCollections.add(cacheKey);
+    if (allOk) {
+      addBoundedCacheKey(qdrantIndexedCollections, cacheKey);
+    }
   }
 
   private async ensureCollection(vectorSize: number) {
@@ -870,7 +896,7 @@ export class PgVectorAdapter implements IVectorStoreAdapter {
   constructor(config?: AppConfig) {
     this.config = config;
     const clientUrl = config?.vectorStoreUrl?.trim();
-    const envUrl = process.env.PGVECTOR_URL?.trim() || process.env.POSTGRES_URL?.trim() || "";
+    const envUrl = process.env.PGVECTOR_URL?.trim() || "";
     if (clientUrl && !validateSafePgUrl(clientUrl)) {
       throw new Error("Blocked unsafe pgvector URL");
     }
@@ -888,6 +914,9 @@ export class PgVectorAdapter implements IVectorStoreAdapter {
   }
 
   private formatPgVector(vec: number[]): string {
+    if (!Array.isArray(vec) || vec.length === 0) {
+      throw new Error("Embedding provider returned empty vector");
+    }
     for (const v of vec) {
       if (!Number.isFinite(v)) {
         throw new Error("Embedding provider returned non-finite vector component");
@@ -914,7 +943,14 @@ export class PgVectorAdapter implements IVectorStoreAdapter {
   }
 
   private async ensureTable(client: PgClient): Promise<void> {
-    await client.query("CREATE EXTENSION IF NOT EXISTS vector");
+    const connHash = crypto.createHash("sha256").update(this.connStr, "utf8").digest("hex").slice(0, 16);
+    const cacheKey = `${connHash}::${this.table}`;
+    if (pgvectorEnsuredTables.has(cacheKey)) return;
+
+    const ext = await client.query("SELECT 1 FROM pg_extension WHERE extname = 'vector'");
+    if ((ext.rowCount ?? 0) === 0) {
+      await client.query("CREATE EXTENSION IF NOT EXISTS vector");
+    }
     await client.query(`
       CREATE TABLE IF NOT EXISTS "${this.table}" (
         id TEXT PRIMARY KEY,
@@ -927,12 +963,14 @@ export class PgVectorAdapter implements IVectorStoreAdapter {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
     `);
+    const idxNames = formatPgVectorIndexNames(this.table);
     await client.query(
-      `CREATE INDEX IF NOT EXISTS "idx_${this.table}_tenant_file" ON "${this.table}" (tenant_id, filename)`
+      `CREATE INDEX IF NOT EXISTS "${idxNames.tenantFile}" ON "${this.table}" (tenant_id, filename)`
     );
     await client.query(
-      `CREATE INDEX IF NOT EXISTS "idx_${this.table}_tenant_ver" ON "${this.table}" (tenant_id, filename, ingest_version)`
+      `CREATE INDEX IF NOT EXISTS "${idxNames.tenantVer}" ON "${this.table}" (tenant_id, filename, ingest_version)`
     );
+    addBoundedCacheKey(pgvectorEnsuredTables, cacheKey);
   }
 
   async indexDocuments(docs: Document[]): Promise<void> {
@@ -946,24 +984,35 @@ export class PgVectorAdapter implements IVectorStoreAdapter {
     await this.withClient(async (client) => {
       await this.ensureTable(client);
       await client.query("BEGIN");
-      for (let i = 0; i < docs.length; i++) {
-        const doc = docs[i];
-        const tenantId = String(doc.metadata?.tenantId || this.config?.tenantId || "default");
-        const filename = String(doc.metadata?.filename || "unknown");
-        const ingestVersion = String(doc.metadata?.ingestVersion || "");
-        const vecLiteral = this.formatPgVector(vectors[i]);
-        await client.query(
-          `INSERT INTO "${this.table}" (id, tenant_id, filename, ingest_version, content, metadata, embedding)
-           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::vector)`,
-          [
+      const batchSize = 50;
+      for (let start = 0; start < docs.length; start += batchSize) {
+        const end = Math.min(start + batchSize, docs.length);
+        const placeholders: string[] = [];
+        const params: any[] = [];
+        for (let i = start; i < end; i++) {
+          const doc = docs[i];
+          const tenantId = String(doc.metadata?.tenantId || this.config?.tenantId || "default");
+          const filename = String(doc.metadata?.filename || "unknown");
+          const ingestVersion = String(doc.metadata?.ingestVersion || "");
+          const vecLiteral = this.formatPgVector(vectors[i]);
+          const offset = (i - start) * 7;
+          placeholders.push(
+            `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}::jsonb, $${offset + 7}::vector)`
+          );
+          params.push(
             crypto.randomUUID(),
             tenantId,
             filename,
             ingestVersion,
             doc.pageContent,
             JSON.stringify(doc.metadata || {}),
-            vecLiteral,
-          ]
+            vecLiteral
+          );
+        }
+        await client.query(
+          `INSERT INTO "${this.table}" (id, tenant_id, filename, ingest_version, content, metadata, embedding)
+           VALUES ${placeholders.join(", ")}`,
+          params
         );
       }
       await client.query("COMMIT");
@@ -1048,7 +1097,7 @@ export class PgVectorAdapter implements IVectorStoreAdapter {
     return await this.withClient(async (client) => {
       try {
         const res = await client.query(
-          `SELECT DISTINCT filename, metadata->>'allowedRoles' AS allowed_roles
+          `SELECT DISTINCT filename, metadata->'allowedRoles' AS allowed_roles
            FROM "${this.table}"
            WHERE tenant_id = $1`,
           [tenantId]
@@ -1095,9 +1144,9 @@ export class PgVectorAdapter implements IVectorStoreAdapter {
   async healthCheck(): Promise<boolean> {
     return await this.withClient(async (client) => {
       const res = await client.query(
-        "SELECT 1 FROM pg_available_extensions WHERE name = 'vector'"
+        "SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'vector') OR EXISTS(SELECT 1 FROM pg_available_extensions WHERE name = 'vector') AS ok"
       );
-      return (res.rowCount ?? 0) > 0;
+      return Boolean(res.rows?.[0]?.ok);
     });
   }
 }

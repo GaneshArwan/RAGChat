@@ -195,9 +195,14 @@ export async function POST(req: Request) {
           if (allChunks.length > 0) {
             getEmbeddings(config);
             await adapter.indexDocuments(allChunks);
-            await cleanupStaleVersions(tenantId, pendingHashes, adapter, ingestVersion);
+            const failedCleanup = await cleanupStaleVersions(tenantId, pendingHashes, adapter, ingestVersion);
             indexGraphFromDocs(allChunks, tenantId, storeKey);
-            commitContentHashes(tenantId, pendingHashes);
+            const cleanHashes = failedCleanup.size > 0
+              ? pendingHashes.filter(p => !failedCleanup.has(p.filename))
+              : pendingHashes;
+            if (cleanHashes.length > 0) {
+              commitContentHashes(tenantId, cleanHashes);
+            }
           }
         });
 

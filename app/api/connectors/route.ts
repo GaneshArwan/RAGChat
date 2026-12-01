@@ -12,7 +12,7 @@ import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { getEmbeddings } from "@/lib/embeddings";
 import { clampWriteRoles, getProtectedFilenames, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
-import { buildGroupDeltaContent, checkDeltaHash, cleanupStaleVersions, commitContentHashes, computeStoreKey, withDocumentLocks } from "@/lib/jobs";
+import { buildGroupDeltaContent, checkDeltaHash, cleanupStaleVersions, commitContentHashes, computeStoreKey, DistributedLockTimeoutError, withDocumentLocks } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const MAX_CHUNKS_PER_BATCH = 2000;
@@ -137,9 +137,14 @@ export async function POST(req: Request) {
       if (allChunks.length > 0) {
         getEmbeddings(config);
         await adapter.indexDocuments(allChunks);
-        await cleanupStaleVersions(tenantId, pendingHashes, adapter, ingestVersion);
+        const failedCleanup = await cleanupStaleVersions(tenantId, pendingHashes, adapter, ingestVersion);
         indexGraphFromDocs(allChunks, tenantId, storeKey);
-        commitContentHashes(tenantId, pendingHashes);
+        const cleanHashes = failedCleanup.size > 0
+          ? pendingHashes.filter(p => !failedCleanup.has(p.filename))
+          : pendingHashes;
+        if (cleanHashes.length > 0) {
+          commitContentHashes(tenantId, cleanHashes);
+        }
       }
       return null;
     });
@@ -171,6 +176,9 @@ export async function POST(req: Request) {
       redactions: totalRedactions,
     });
   } catch (error: any) {
+    if (error instanceof DistributedLockTimeoutError) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
     const msg = error?.message || "Connector sync failed";
     console.error("[Connectors] Sync error:", sanitizeLog(msg));
     const isClientError = /required|invalid|must be|must use|must not|prohibited|disallowed|only read-only|unbalanced|blocked|unsupported|malformed/i.test(msg);

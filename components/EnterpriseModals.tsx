@@ -823,6 +823,19 @@ export function AuditApiModal({
 
   if (!isOpen) return null;
 
+  const redactPgUrlPassword = (raw: string): string => {
+    try {
+      const u = new URL(raw);
+      if (u.password) {
+        u.password = "YOUR_PASSWORD";
+        return u.toString();
+      }
+      return raw;
+    } catch {
+      return raw.replace(/(\/\/[^/@\s]*):[^@\s]+@/, "$1:YOUR_PASSWORD@");
+    }
+  };
+
   const curlProvider = config.provider || "openai";
   const curlEmbProvider = config.embeddingProvider || (curlProvider === "anthropic" ? "openai" : curlProvider);
   const curlConfig: Record<string, any> = {
@@ -850,7 +863,7 @@ export function AuditApiModal({
           ...(config.vectorStoreUrl
             ? {
                 vectorStoreUrl: config.vectorStoreProvider === "pgvector"
-                  ? config.vectorStoreUrl.replace(/:([^:@/\s]+)@/, ":YOUR_PASSWORD@")
+                  ? redactPgUrlPassword(config.vectorStoreUrl)
                   : config.vectorStoreUrl,
               }
             : {}),

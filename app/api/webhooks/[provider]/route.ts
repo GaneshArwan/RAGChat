@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import crypto from "node:crypto";
 import { z } from "zod";
 import { Document } from "@langchain/core/documents";
-import { ConfigSchema } from "@/lib/config";
+import { AppConfig, ConfigSchema, isValidPgIdentifier, validateSafeHttpUrl, validateSafePgUrl } from "@/lib/config";
 import { rateLimit } from "@/lib/rate-limit";
 import { getClientIp, isSafeFilename, PayloadTooLargeError, readRequestTextBounded, sanitizeLog } from "@/lib/validation";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
@@ -11,7 +11,7 @@ import { getEmbeddings } from "@/lib/embeddings";
 import { indexGraphFromDocs, deleteGraphByDoc } from "@/lib/graph-rag";
 import { buildGroupDeltaContent, checkDeltaHash, cleanupStaleVersions, clearContentHash, commitContentHashes, computeStoreKey, enqueueIngestJob, withDocumentLocks } from "@/lib/jobs";
 import { getProtectedFilenames, recordAuditEvent } from "@/lib/security";
-import { sanitizeConnectorSourceName } from "@/lib/connectors/types";
+import { encodePathSegment, sanitizeConnectorSourceName } from "@/lib/connectors/types";
 
 const ALLOWED_PROVIDERS = new Set(["github", "jira", "slack", "generic"]);
 
@@ -233,49 +233,111 @@ export async function POST(
       .replace(/[^a-zA-Z0-9_-]/g, "")
       .slice(0, 64) || "default";
 
-    const useOpenAiFallback = !!process.env.OPENAI_API_KEY;
-    const fallbackApiKey = process.env.OPENAI_API_KEY || process.env.GOOGLE_API_KEY || "";
-    if (!payload.config && !fallbackApiKey) {
-      return NextResponse.json(
-        { error: "Webhook config or server OPENAI_API_KEY / GOOGLE_API_KEY is required" },
-        { status: 503 }
-      );
-    }
-
-    const parsedConfig = ConfigSchema.safeParse(payload.config || {
-      provider: useOpenAiFallback ? "openai" : "gemini",
-      apiKey: fallbackApiKey,
-      modelId: useOpenAiFallback ? "gpt-4o-mini" : "gemini-2.5-flash",
-      embeddingProvider: useOpenAiFallback ? "openai" : "gemini",
-      embeddingModelId: useOpenAiFallback ? "text-embedding-3-small" : "text-embedding-004",
-      embeddingKeySource: "main",
-      vectorStoreProvider: resolveDefaultVectorStoreProvider(),
-      tenantId,
-    });
-
-    if (!parsedConfig.success) {
-      return NextResponse.json({ error: "Invalid webhook RAG config", details: z.treeifyError(parsedConfig.error) }, { status: 400 });
-    }
-
     const docsToSync = extractWebhookDocs(provider, payload);
     const docsToDelete = extractWebhookDeletions(provider, payload);
     if (docsToSync.length === 0 && docsToDelete.length === 0) {
       return NextResponse.json({ accepted: true, queued: false, message: "No indexable webhook content" });
     }
 
-    const config = parsedConfig.data;
-    try {
-      getEmbeddings(config);
-    } catch (embErr: any) {
-      return NextResponse.json(
-        { error: sanitizeLog(embErr?.message || "Invalid embedding configuration") },
-        { status: 400 }
-      );
+    let config: AppConfig | undefined;
+    let vectorConfig: Partial<AppConfig>;
+
+    if (docsToSync.length > 0) {
+      const useOpenAiFallback = !!process.env.OPENAI_API_KEY;
+      const fallbackApiKey = process.env.OPENAI_API_KEY || process.env.GOOGLE_API_KEY || "";
+      if (!payload.config && !fallbackApiKey) {
+        return NextResponse.json(
+          { error: "Webhook config or server OPENAI_API_KEY / GOOGLE_API_KEY is required" },
+          { status: 503 }
+        );
+      }
+
+      const parsedConfig = ConfigSchema.safeParse(payload.config || {
+        provider: useOpenAiFallback ? "openai" : "gemini",
+        apiKey: fallbackApiKey,
+        modelId: useOpenAiFallback ? "gpt-4o-mini" : "gemini-2.5-flash",
+        embeddingProvider: useOpenAiFallback ? "openai" : "gemini",
+        embeddingModelId: useOpenAiFallback ? "text-embedding-3-small" : "text-embedding-004",
+        embeddingKeySource: "main",
+        vectorStoreProvider: resolveDefaultVectorStoreProvider(),
+        tenantId,
+      });
+
+      if (!parsedConfig.success) {
+        return NextResponse.json({ error: "Invalid webhook RAG config", details: z.treeifyError(parsedConfig.error) }, { status: 400 });
+      }
+
+      config = parsedConfig.data;
+      try {
+        getEmbeddings(config);
+        getVectorStoreAdapter({ ...config, tenantId });
+      } catch (embErr: any) {
+        return NextResponse.json(
+          { error: sanitizeLog(embErr?.message || "Invalid embedding or vector store configuration") },
+          { status: 400 }
+        );
+      }
+      vectorConfig = { ...config, tenantId };
+    } else {
+      const rawCfg = payload.config;
+      if (rawCfg !== undefined && (!rawCfg || typeof rawCfg !== "object" || Array.isArray(rawCfg))) {
+        return NextResponse.json({ error: "Invalid webhook RAG config" }, { status: 400 });
+      }
+      const allowedProviders = new Set(["chroma", "qdrant", "pinecone", "pgvector"]);
+      const vsProvider = rawCfg?.vectorStoreProvider || resolveDefaultVectorStoreProvider();
+      if (typeof vsProvider !== "string" || !allowedProviders.has(vsProvider)) {
+        return NextResponse.json({ error: "Invalid vectorStoreProvider" }, { status: 400 });
+      }
+      const vsUrl = rawCfg?.vectorStoreUrl;
+      if (vsUrl !== undefined && vsUrl !== "") {
+        if (typeof vsUrl !== "string") {
+          return NextResponse.json({ error: "Invalid vectorStoreUrl" }, { status: 400 });
+        }
+        if (vsProvider === "pgvector" ? !validateSafePgUrl(vsUrl) : !validateSafeHttpUrl(vsUrl, true)) {
+          return NextResponse.json({ error: "Invalid vectorStoreUrl" }, { status: 400 });
+        }
+      }
+      const vsKey = rawCfg?.vectorStoreApiKey;
+      if (vsKey !== undefined && typeof vsKey !== "string") {
+        return NextResponse.json({ error: "Invalid vectorStoreApiKey" }, { status: 400 });
+      }
+      const vsIndex = rawCfg?.vectorStoreIndex;
+      if (vsIndex !== undefined && vsIndex !== "") {
+        if (typeof vsIndex !== "string" || vsIndex.length > 128) {
+          return NextResponse.json({ error: "Invalid vectorStoreIndex" }, { status: 400 });
+        }
+        if (vsProvider === "qdrant") {
+          try {
+            encodePathSegment(vsIndex.trim(), "Qdrant collection");
+          } catch {
+            return NextResponse.json({ error: "Invalid vectorStoreIndex" }, { status: 400 });
+          }
+        } else if (vsProvider === "pgvector" && !isValidPgIdentifier(vsIndex.trim())) {
+          return NextResponse.json({ error: "Invalid vectorStoreIndex" }, { status: 400 });
+        }
+      }
+      vectorConfig = {
+        vectorStoreProvider: vsProvider as "chroma" | "qdrant" | "pinecone" | "pgvector",
+        vectorStoreUrl: vsUrl || undefined,
+        vectorStoreApiKey: vsKey || undefined,
+        vectorStoreIndex: vsIndex || undefined,
+        enableAuditLog: typeof rawCfg?.enableAuditLog === "boolean" ? rawCfg.enableAuditLog : undefined,
+        tenantId,
+      };
+      try {
+        getVectorStoreAdapter(vectorConfig);
+      } catch (vsErr: any) {
+        return NextResponse.json(
+          { error: sanitizeLog(vsErr?.message || "Invalid vector store configuration") },
+          { status: 400 }
+        );
+      }
     }
+
     // Webhook payloads never grant admin privileges; clamp writes to ["member"]
     const roles = ["member"];
     const job = enqueueIngestJob(tenantId, `webhook:${provider}`, async () => {
-      const adapter = getVectorStoreAdapter({ ...config, tenantId });
+      const adapter = getVectorStoreAdapter(vectorConfig);
       const protectedFiles = await getProtectedFilenames(adapter, tenantId, roles);
       const allChunks: Document[] = [];
       const indexedFiles: string[] = [];
@@ -300,7 +362,7 @@ export async function POST(
         }
       }
 
-      const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
+      const storeKey = computeStoreKey(adapter.provider, vectorConfig.vectorStoreIndex, vectorConfig.vectorStoreUrl);
       const deletedFiles: string[] = [];
       const lockTargets = Array.from(new Set([...groupedWebhookDocs.keys(), ...docsToDelete]));
       await withDocumentLocks(tenantId, storeKey, lockTargets, async () => {
@@ -316,43 +378,50 @@ export async function POST(
           deleteGraphByDoc(delFile, tenantId, storeKey);
           deletedFiles.push(delFile);
         }
-        for (const [filename, groupDocs] of groupedWebhookDocs.entries()) {
-          if (lockedProtected.has(filename)) {
-            skippedProtected.push(filename);
-            continue;
-          }
-          const delta = checkDeltaHash(tenantId, filename, buildGroupDeltaContent(groupDocs), adapter, {
-            storeIndex: config.vectorStoreIndex,
-            storeUrl: config.vectorStoreUrl,
-            allowedRoles: roles,
-            enablePiiRedaction: !!config.enablePiiRedaction,
-          });
-          if (!delta.changed) {
-            skippedUnchanged.push(filename);
-            continue;
-          }
-          const { chunks, redactions } = await chunkDocumentsWithContext(
-            groupDocs,
-            filename,
-            { tenantId, allowedRoles: roles, enablePiiRedaction: !!config.enablePiiRedaction, sourceType: `webhook:${provider}`, ingestVersion }
-          );
-          totalRedactions += redactions;
-          if (chunks.length > 0) {
-            if (allChunks.length + chunks.length > MAX_CHUNKS_PER_BATCH) {
-              throw new Error(`Webhook batch exceeds ${MAX_CHUNKS_PER_BATCH} chunk limit`);
+        if (config) {
+          for (const [filename, groupDocs] of groupedWebhookDocs.entries()) {
+            if (lockedProtected.has(filename)) {
+              skippedProtected.push(filename);
+              continue;
             }
-            allChunks.push(...chunks);
-            indexedFiles.push(filename);
-            pendingHashes.push({ filename, hash: delta.hash, storeKey: delta.storeKey, hadExisting: delta.hadExisting });
+            const delta = checkDeltaHash(tenantId, filename, buildGroupDeltaContent(groupDocs), adapter, {
+              storeIndex: config.vectorStoreIndex,
+              storeUrl: config.vectorStoreUrl,
+              allowedRoles: roles,
+              enablePiiRedaction: !!config.enablePiiRedaction,
+            });
+            if (!delta.changed) {
+              skippedUnchanged.push(filename);
+              continue;
+            }
+            const { chunks, redactions } = await chunkDocumentsWithContext(
+              groupDocs,
+              filename,
+              { tenantId, allowedRoles: roles, enablePiiRedaction: !!config.enablePiiRedaction, sourceType: `webhook:${provider}`, ingestVersion }
+            );
+            totalRedactions += redactions;
+            if (chunks.length > 0) {
+              if (allChunks.length + chunks.length > MAX_CHUNKS_PER_BATCH) {
+                throw new Error(`Webhook batch exceeds ${MAX_CHUNKS_PER_BATCH} chunk limit`);
+              }
+              allChunks.push(...chunks);
+              indexedFiles.push(filename);
+              pendingHashes.push({ filename, hash: delta.hash, storeKey: delta.storeKey, hadExisting: delta.hadExisting });
+            }
           }
-        }
 
-        if (allChunks.length > 0) {
-          getEmbeddings(config);
-          await adapter.indexDocuments(allChunks);
-          await cleanupStaleVersions(tenantId, pendingHashes, adapter, ingestVersion);
-          indexGraphFromDocs(allChunks, tenantId, storeKey);
-          commitContentHashes(tenantId, pendingHashes);
+          if (allChunks.length > 0) {
+            getEmbeddings(config);
+            await adapter.indexDocuments(allChunks);
+            const failedCleanup = await cleanupStaleVersions(tenantId, pendingHashes, adapter, ingestVersion);
+            indexGraphFromDocs(allChunks, tenantId, storeKey);
+            const cleanHashes = failedCleanup.size > 0
+              ? pendingHashes.filter(p => !failedCleanup.has(p.filename))
+              : pendingHashes;
+            if (cleanHashes.length > 0) {
+              commitContentHashes(tenantId, cleanHashes);
+            }
+          }
         }
       });
 
