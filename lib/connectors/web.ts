@@ -1,11 +1,11 @@
-import { ConnectorDocument, ConnectorPayload, drainResponse, htmlToText, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { ConnectorDocument, ConnectorPayload, decodeXmlEntities, drainResponse, htmlToText, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 function extractLinksFromSitemap(xml: string, maxPages: number): string[] {
   const urls: string[] = [];
   const matches = xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi);
   for (const m of matches) {
     if (urls.length >= maxPages) break;
-    urls.push(m[1].trim());
+    urls.push(decodeXmlEntities(m[1].trim()));
   }
   return urls;
 }
@@ -17,7 +17,7 @@ function extractLinksFromHtml(html: string, baseUrl: string, maxPages: number): 
   for (const m of matches) {
     if (links.size >= maxPages) break;
     try {
-      const resolved = new URL(m[1], base);
+      const resolved = new URL(decodeXmlEntities(m[1]), base);
       if (resolved.origin === base.origin && !/\.(png|jpg|jpeg|gif|svg|css|js|ico|pdf|zip)$/i.test(resolved.pathname)) {
         links.add(resolved.toString());
       }

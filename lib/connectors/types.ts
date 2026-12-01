@@ -612,36 +612,74 @@ export function htmlToText(html: string): string {
     .trim();
 }
 
-export function parseCsv(text: string): string {
-  const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0);
-  if (lines.length === 0) return "";
-  const parseLine = (line: string): string[] => {
-    const out: string[] = [];
-    let cur = "";
-    let inQuotes = false;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (ch === "\"") {
-        if (inQuotes && line[i + 1] === "\"") {
-          cur += "\"";
-          i++;
-        } else {
-          inQuotes = !inQuotes;
-        }
-      } else if (ch === "," && !inQuotes) {
-        out.push(cur.trim());
-        cur = "";
-      } else {
-        cur += ch;
-      }
+export function decodeXmlEntities(str: string): string {
+  return str.replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|(amp|lt|gt|quot|apos));/g, (m, hex, dec, named) => {
+    if (hex) {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
     }
-    out.push(cur.trim());
-    return out;
-  };
+    if (dec) {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    }
+    switch (named) {
+      case "amp": return "&";
+      case "lt": return "<";
+      case "gt": return ">";
+      case "quot": return '"';
+      case "apos": return "'";
+      default: return m;
+    }
+  });
+}
 
-  const headers = parseLine(lines[0]);
-  const rows = lines.slice(1, 501).map((line, idx) => {
-    const vals = parseLine(line);
+export function parseCsv(text: string): string {
+  const clean = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  if (!clean.trim()) return "";
+
+  const records: string[][] = [];
+  let row: string[] = [];
+  let cur = "";
+  let inQuotes = false;
+
+  const normalizeCell = (val: string) => val.replace(/\r?\n/g, " ").trim();
+
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    if (ch === "\"") {
+      if (inQuotes && clean[i + 1] === "\"") {
+        cur += "\"";
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === "," && !inQuotes) {
+      row.push(normalizeCell(cur));
+      cur = "";
+    } else if ((ch === "\r" || ch === "\n") && !inQuotes) {
+      if (ch === "\r" && clean[i + 1] === "\n") i++;
+      row.push(normalizeCell(cur));
+      if (row.some(cell => cell.length > 0)) {
+        records.push(row);
+        if (records.length >= 501) break;
+      }
+      row = [];
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+
+  if (records.length < 501 && (cur.length > 0 || row.length > 0)) {
+    row.push(normalizeCell(cur));
+    if (row.some(cell => cell.length > 0)) {
+      records.push(row);
+    }
+  }
+
+  if (records.length === 0) return "";
+  const headers = records[0];
+  const rows = records.slice(1, 501).map((vals, idx) => {
     const pairs = headers.map((h, i) => `${h || `col_${i + 1}`}: ${vals[i] ?? ""}`);
     return `Row ${idx + 1}: ${pairs.join(" | ")}`;
   });

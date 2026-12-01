@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { canUseServerEnvCreds } from "../config";
-import { ConnectorDocument, ConnectorPayload, drainResponse, encodePathSegment, encodePathSegments, normalizeCleanBaseUrl, parseCsv, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { ConnectorDocument, ConnectorPayload, decodeXmlEntities, drainResponse, encodePathSegment, encodePathSegments, normalizeCleanBaseUrl, parseCsv, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 const TEXT_EXTENSIONS = /\.(txt|md|mdx|csv|json|ts|tsx|js|jsx|py|sql|yml|yaml|xml|log)$/i;
 
@@ -12,6 +12,55 @@ function sha256Hex(data: string): string {
   return crypto.createHash("sha256").update(data, "utf8").digest("hex");
 }
 
+export function awsUriEncode(str: string): string {
+  return encodeURIComponent(str).replace(/[!'()*]/g, (c) =>
+    `%${c.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+}
+
+function canonicalizeAwsPath(pathname: string): string {
+  return pathname
+    .split("/")
+    .map((seg) => {
+      let decoded = seg;
+      try {
+        decoded = decodeURIComponent(seg);
+      } catch {
+        // Preserve raw segment if not valid percent encoding
+      }
+      return awsUriEncode(decoded);
+    })
+    .join("/");
+}
+
+export function buildAwsCanonicalRequest(
+  method: string,
+  urlStr: string,
+  amzDate: string,
+  payloadHash: string
+): { canonicalRequest: string; canonicalQuery: string; canonicalUri: string; signedHeaders: string } {
+  const parsed = new URL(urlStr);
+  const canonicalHeaders = `host:${parsed.host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n`;
+  const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
+  const canonicalUri = canonicalizeAwsPath(parsed.pathname);
+  const canonicalQuery = Array.from(parsed.searchParams.entries())
+    .map(([k, v]) => [awsUriEncode(k), awsUriEncode(v)] as const)
+    .sort(([ka, va], [kb, vb]) => (ka < kb ? -1 : ka > kb ? 1 : va < vb ? -1 : va > vb ? 1 : 0))
+    .map(([k, v]) => `${k}=${v}`)
+    .join("&");
+
+  const canonicalRequest = [
+    method,
+    canonicalUri,
+    canonicalQuery,
+    canonicalHeaders,
+    signedHeaders,
+    payloadHash,
+  ].join("\n");
+
+  return { canonicalRequest, canonicalQuery, canonicalUri, signedHeaders };
+}
+
 function buildAwsHeaders(
   method: string,
   urlStr: string,
@@ -19,27 +68,12 @@ function buildAwsHeaders(
   accessKeyId: string,
   secretAccessKey: string
 ): Record<string, string> {
-  const parsed = new URL(urlStr);
   const now = new Date();
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
   const dateStamp = amzDate.slice(0, 8);
   const payloadHash = sha256Hex("");
 
-  const canonicalHeaders = `host:${parsed.host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n`;
-  const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
-  const canonicalQuery = Array.from(parsed.searchParams.entries())
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
-    .join("&");
-
-  const canonicalRequest = [
-    method,
-    parsed.pathname,
-    canonicalQuery,
-    canonicalHeaders,
-    signedHeaders,
-    payloadHash,
-  ].join("\n");
+  const { canonicalRequest, signedHeaders } = buildAwsCanonicalRequest(method, urlStr, amzDate, payloadHash);
 
   const credentialScope = `${dateStamp}/${region}/s3/aws4_request`;
   const stringToSign = [
@@ -92,13 +126,18 @@ export async function fetchS3Connector(input: ConnectorPayload): Promise<Connect
     throw new Error("S3 bucket, Access Key ID, and Secret Access Key are required");
   }
 
-  const listUrl = new URL(`${endpointBase}/`);
-  listUrl.searchParams.set("list-type", "2");
-  listUrl.searchParams.set("max-keys", "25");
-  if (input.prefix?.trim()) listUrl.searchParams.set("prefix", input.prefix.trim());
+  const listParams: Array<[string, string]> = [
+    ["list-type", "2"],
+    ["max-keys", "25"],
+  ];
+  if (input.prefix?.trim()) listParams.push(["prefix", input.prefix.trim()]);
+  const listQuery = listParams
+    .map(([k, v]) => `${awsUriEncode(k)}=${awsUriEncode(v)}`)
+    .join("&");
+  const listUrl = `${endpointBase}/?${listQuery}`;
 
-  const listRes = await safeFetch(listUrl.toString(), {
-    headers: buildAwsHeaders("GET", listUrl.toString(), region, accessKeyId, secretAccessKey),
+  const listRes = await safeFetch(listUrl, {
+    headers: buildAwsHeaders("GET", listUrl, region, accessKeyId, secretAccessKey),
   });
   if (!listRes.ok) {
     await drainResponse(listRes);
@@ -107,7 +146,7 @@ export async function fetchS3Connector(input: ConnectorPayload): Promise<Connect
 
   const xml = await readResponseTextBounded(listRes, 2 * 1024 * 1024);
   const keys = Array.from(xml.matchAll(/<Key>([^<]+)<\/Key>/g))
-    .map(m => m[1])
+    .map(m => decodeXmlEntities(m[1]))
     .filter(k => TEXT_EXTENSIONS.test(k))
     .slice(0, 20);
 
@@ -115,7 +154,9 @@ export async function fetchS3Connector(input: ConnectorPayload): Promise<Connect
   for (const key of keys) {
     let encodedPath: string;
     try {
-      encodedPath = encodePathSegments(key, "S3 object key");
+      encodedPath = encodePathSegments(key, "S3 object key").replace(/[!'()*]/g, (c) =>
+        `%${c.charCodeAt(0).toString(16).toUpperCase()}`
+      );
     } catch {
       continue;
     }

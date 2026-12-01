@@ -1708,3 +1708,30 @@ test("loop sweep 21: Postgres U& unicode SQL block, binary-safe formatSqlRowsBou
   assert.equal(chunks[0].pageContent.includes("alice@example"), false);
   assert.match(chunks[0].metadata.section, /\[REDACTED_EMA/);
 });
+
+test("loop sweep 22: RFC 4180 multi-line parseCsv, XML entity decoding, and AWS S3 SigV4 RFC 3986 canonicalization", () => {
+  const csvOut = connectorTypes.parseCsv(
+    'name,address,role\n"Alice","123 Main St\nApt 4B","Engineer"\n"Bob","456 Oak Ave","PM"\n'
+  );
+  const lines = csvOut.split("\n");
+  assert.equal(lines.length, 3);
+  assert.equal(lines[1], "Row 1: name: Alice | address: 123 Main St Apt 4B | role: Engineer");
+  assert.equal(lines[2], "Row 2: name: Bob | address: 456 Oak Ave | role: PM");
+
+  assert.equal(
+    connectorTypes.decodeXmlEntities("https://docs.example.com/article?id=42&amp;lang=en"),
+    "https://docs.example.com/article?id=42&lang=en"
+  );
+  assert.equal(connectorTypes.decodeXmlEntities("docs/R&amp;D&apos;s.md"), "docs/R&D's.md");
+  assert.equal(connectorTypes.decodeXmlEntities("&amp;lt;tag&amp;gt;"), "&lt;tag&gt;");
+
+  assert.equal(cloud.awsUriEncode("docs/O'Brien (v1)!"), "docs%2FO%27Brien%20%28v1%29%21");
+  const canon = cloud.buildAwsCanonicalRequest(
+    "GET",
+    "https://b.s3.us-east-1.amazonaws.com/reports/Q1%20(2026).txt?prefix=docs%2FO'Brien%20(v1)%2F&list-type=2",
+    "20261201T000000Z",
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  );
+  assert.equal(canon.canonicalUri, "/reports/Q1%20%282026%29.txt");
+  assert.equal(canon.canonicalQuery, "list-type=2&prefix=docs%2FO%27Brien%20%28v1%29%2F");
+});
