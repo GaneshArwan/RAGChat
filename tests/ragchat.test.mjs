@@ -1655,3 +1655,56 @@ test("loop sweep 20: store-scoped GraphRAG & hash isolation and binary-safe reda
   assert.equal(redacted.value[0].arr, "[BINARY:3 bytes]");
   assert.equal(redacted.value[0].email, "[REDACTED_EMAIL]");
 });
+
+test("loop sweep 21: Postgres U& unicode SQL block, binary-safe formatSqlRowsBounded, canonical computeStoreKey, pre-slice section PII redaction", async () => {
+  assert.throws(
+    () => connectorTypes.assertReadOnlySelect('SELECT U&"pg_read_\\0066ile"(\'/etc/passwd\')'),
+    /prohibited/
+  );
+  assert.throws(
+    () => connectorTypes.assertReadOnlySelect('SELECT u&"pg_\\0073leep"(10)'),
+    /prohibited/
+  );
+  assert.throws(
+    () => connectorTypes.assertReadOnlySelect("SELECT U&'test\\0027'"),
+    /prohibited/
+  );
+
+  const rowStr = connectorTypes.formatSqlRowsBounded(
+    [{ data: Buffer.alloc(1024, 65), big: 42n }],
+    ["data", "big"]
+  );
+  assert.match(rowStr, /\[BINARY:1024 bytes\]/);
+  assert.equal(rowStr.includes('"type":"Buffer"'), false);
+  assert.match(rowStr, /big=42/);
+
+  assert.equal(
+    jobs.computeStoreKey("qdrant", undefined, "https://qdrant.example.com/"),
+    jobs.computeStoreKey("qdrant", "rag-chat", "https://qdrant.example.com")
+  );
+  assert.equal(
+    jobs.computeStoreKey("chroma", undefined, "https://ignored.example"),
+    jobs.computeStoreKey("chroma", "rag-chat", undefined)
+  );
+  assert.equal(
+    jobs.computeStoreKey("pinecone", "a", "https://idx.pinecone.io/"),
+    jobs.computeStoreKey("pinecone", "b", "https://idx.pinecone.io")
+  );
+
+  const { chunks, redactions } = await chunking.chunkDocumentsWithContext(
+    [
+      new Document({
+        pageContent: "Quarterly rotation procedure documented.",
+        metadata: {
+          section: "Escalation contact summary for enterprise billing department lead: alice@example.com",
+        },
+      }),
+    ],
+    "rotation.txt",
+    { tenantId: "default", allowedRoles: ["member"], enablePiiRedaction: true }
+  );
+  assert.ok(redactions >= 1);
+  assert.equal(chunks[0].metadata.section.includes("alice@example"), false);
+  assert.equal(chunks[0].pageContent.includes("alice@example"), false);
+  assert.match(chunks[0].metadata.section, /\[REDACTED_EMA/);
+});

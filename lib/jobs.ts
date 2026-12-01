@@ -95,16 +95,49 @@ function makeHashKey(tenantId: string, filename: string, storeKey?: string): str
   return storeKey ? `${tenantId}::${storeKey}::${filename}` : `${tenantId}::${filename}`;
 }
 
+function normalizeStoreUrlForKey(rawUrl?: string): string {
+  const trimmed = rawUrl?.trim() || "";
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    return `${parsed.origin.toLowerCase()}${parsed.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return trimmed.replace(/\/+$/, "").toLowerCase();
+  }
+}
+
 export function computeStoreKey(
   provider?: string,
   storeIndex?: string,
   storeUrl?: string
 ): string {
-  const normalizedUrl = storeUrl?.trim().toLowerCase();
-  const urlSuffix = normalizedUrl
-    ? `:${crypto.createHash("sha256").update(normalizedUrl, "utf8").digest("hex").slice(0, 12)}`
+  const prov = provider || "default";
+  if (prov === "chroma") {
+    const idx = storeIndex?.trim() || "rag-chat";
+    return `chroma:${idx}`;
+  }
+  if (prov === "qdrant") {
+    const idx = storeIndex?.trim() || "rag-chat";
+    const effUrl = normalizeStoreUrlForKey(storeUrl?.trim() || process.env.QDRANT_URL);
+    const urlSuffix = effUrl
+      ? `:${crypto.createHash("sha256").update(effUrl, "utf8").digest("hex").slice(0, 12)}`
+      : "";
+    return `qdrant:${idx}${urlSuffix}`;
+  }
+  if (prov === "pinecone") {
+    const effUrl = normalizeStoreUrlForKey(
+      storeUrl?.trim() || process.env.PINECONE_HOST || process.env.PINECONE_INDEX_HOST
+    );
+    const urlSuffix = effUrl
+      ? `:${crypto.createHash("sha256").update(effUrl, "utf8").digest("hex").slice(0, 12)}`
+      : "";
+    return `pinecone:default${urlSuffix}`;
+  }
+  const effUrl = normalizeStoreUrlForKey(storeUrl);
+  const urlSuffix = effUrl
+    ? `:${crypto.createHash("sha256").update(effUrl, "utf8").digest("hex").slice(0, 12)}`
     : "";
-  return `${provider || "default"}:${storeIndex?.trim() || "default"}${urlSuffix}`;
+  return `${prov}:${storeIndex?.trim() || "default"}${urlSuffix}`;
 }
 
 /**

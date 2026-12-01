@@ -63,7 +63,7 @@ class ChromaAdapter implements IVectorStoreAdapter {
 
   constructor(config?: AppConfig) {
     this.config = config;
-    this.collectionName = config?.vectorStoreIndex || "rag-chat";
+    this.collectionName = config?.vectorStoreIndex?.trim() || "rag-chat";
   }
 
   private getCollectionName(tenantId?: string): string {
@@ -237,7 +237,7 @@ export class QdrantAdapter implements IVectorStoreAdapter {
     this.apiKey =
       config?.vectorStoreApiKey ||
       (canUseServerEnvCreds(clientUrl, envUrl) ? process.env.QDRANT_API_KEY : undefined);
-    this.collection = config?.vectorStoreIndex || "rag-chat";
+    this.collection = config?.vectorStoreIndex?.trim() || "rag-chat";
     this.encodedCollection = encodePathSegment(this.collection, "Qdrant collection");
   }
 

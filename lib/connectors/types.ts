@@ -723,6 +723,9 @@ export function assertReadOnlySelect(sql: string, fallback?: string): string {
   if (/(?<![A-Za-z0-9_$])e'/i.test(raw)) {
     throw new Error("PostgreSQL escape string literals are prohibited in read-only queries");
   }
+  if (/(?<![A-Za-z0-9_$])u&["']/i.test(raw)) {
+    throw new Error("Unicode escape SQL strings and identifiers are prohibited in read-only queries");
+  }
   if (!/^(select|with)\b/i.test(raw)) {
     throw new Error("Only read-only SELECT or WITH queries are permitted");
   }
@@ -799,12 +802,26 @@ export function formatSqlRowsBounded(
     const parts = cols.map((c) => {
       const v = r?.[c];
       let serialized: string;
-      if (typeof v === "string") {
+      if (Buffer.isBuffer(v) || ArrayBuffer.isView(v)) {
+        serialized = JSON.stringify(`[BINARY:${v.byteLength} bytes]`);
+      } else if (typeof v === "bigint") {
+        serialized = v.toString();
+      } else if (v instanceof Date) {
+        serialized = JSON.stringify(v.toISOString());
+      } else if (typeof v === "string") {
         serialized = v.length > maxCellChars
           ? JSON.stringify(v.slice(0, maxCellChars) + "...")
           : JSON.stringify(v);
       } else {
-        const raw = JSON.stringify(v) ?? "null";
+        const raw = JSON.stringify(v, (_k, val) => {
+          if (Buffer.isBuffer(val) || ArrayBuffer.isView(val)) {
+            return `[BINARY:${val.byteLength} bytes]`;
+          }
+          if (typeof val === "bigint") {
+            return val.toString();
+          }
+          return val;
+        }) ?? "null";
         serialized = raw.length > maxCellChars ? raw.slice(0, maxCellChars) + "..." : raw;
       }
       return `${c}=${serialized}`;

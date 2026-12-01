@@ -55,13 +55,13 @@ export async function chunkDocumentsWithContext(
       sourceType,
     };
     if (doc.metadata?.section) {
-      let sectionVal = String(doc.metadata.section).slice(0, 80);
+      let sectionVal = String(doc.metadata.section);
       if (options.enablePiiRedaction) {
         const secRes = redactPii(sectionVal);
         sectionVal = secRes.text;
         totalRedactions += secRes.redactions;
       }
-      safeMetadata.section = sectionVal;
+      safeMetadata.section = sectionVal.slice(0, 80);
     }
     if (doc.metadata?.loc) {
       safeMetadata.loc = typeof doc.metadata.loc === "string"
