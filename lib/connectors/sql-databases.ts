@@ -12,6 +12,7 @@ export async function fetchMysqlConnector(input: ConnectorPayload): Promise<Conn
   const maxRows = Math.min(500, input.maxRows || 100);
   const conn = await mysql.createConnection(mysqlConfig);
   conn.on("error", () => {});
+  let shouldDestroy = false;
 
   try {
     await conn.query({ sql: "START TRANSACTION READ ONLY", timeout: 10000 });
@@ -65,11 +66,31 @@ export async function fetchMysqlConnector(input: ConnectorPayload): Promise<Conn
     await conn.query({ sql: "COMMIT", timeout: 10000 });
     if (docs.length === 0) throw new Error("No MySQL tables or rows returned");
     return docs;
-  } catch (err) {
-    await conn.query("ROLLBACK").catch(() => {});
+  } catch (err: any) {
+    if (err?.code === "PROTOCOL_SEQUENCE_TIMEOUT") {
+      shouldDestroy = true;
+    } else {
+      await conn.query({ sql: "ROLLBACK", timeout: 3000 }).catch(() => {
+        shouldDestroy = true;
+      });
+    }
     throw err;
   } finally {
-    await conn.end().catch(() => {});
+    if (shouldDestroy) {
+      conn.destroy();
+    } else {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        conn.end().catch(() => {}),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            conn.destroy();
+            resolve();
+          }, 2000);
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+    }
   }
 }
 

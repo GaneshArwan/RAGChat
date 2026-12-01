@@ -79,8 +79,12 @@ export async function evaluateRagCases(params: {
   const rerankKey = config.rerankKeySource === "custom"
     ? (config.rerankApiKey || "")
     : config.rerankKeySource === "embedding"
-    ? (config.embeddingKeySource === "custom" ? (config.embeddingApiKey || config.apiKey || "") : (config.apiKey || ""))
-    : (config.apiKey || "");
+    ? ((config.embeddingProvider || config.provider) === "custom"
+        ? (config.embeddingKeySource === "custom"
+            ? (config.embeddingApiKey || "")
+            : (config.provider === "custom" ? (config.apiKey || "") : ""))
+        : "")
+    : (config.provider === "custom" ? (config.apiKey || "") : "");
   const rerankBaseUrl = config.rerankBaseUrl || config.baseUrl;
 
   const results: EvalCaseResult[] = [];

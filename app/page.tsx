@@ -761,7 +761,11 @@ export default function RAGChatPage() {
                         <span className="text-[10px] text-slate-600 dark:text-slate-400 font-semibold">Improve High Recall</span>
                       </div>
                       <label className="relative inline-flex items-center cursor-pointer">
-                        <input type="checkbox" aria-label="Reranking Engine" className="sr-only peer" checked={!!config.useReranking} onChange={(e) => setConfig({...config, useReranking: e.target.checked})} />
+                        <input type="checkbox" aria-label="Reranking Engine" className="sr-only peer" checked={!!config.useReranking} onChange={(e) => setConfig({
+                          ...config,
+                          useReranking: e.target.checked,
+                          ...(!e.target.checked ? { rerankProvider: "" as any, rerankModelId: "", rerankBaseUrl: "", rerankApiKey: "", rerankKeySource: "main" } : {}),
+                        })} />
                         <div className="w-11 h-6 bg-slate-200 rounded-full peer dark:bg-emerald-900/40 peer-focus-visible:ring-2 peer-focus-visible:ring-emerald-600 peer-focus-visible:ring-offset-2 peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600 shadow-inner"></div>
                       </label>
                     </div>
@@ -777,6 +781,7 @@ export default function RAGChatPage() {
                                 rerankProvider: prov,
                                 rerankModelId: "",
                                 rerankBaseUrl: "",
+                                rerankApiKey: "",
                                 ...(prov === "cohere" || prov === "voyage"
                                   ? { rerankKeySource: "custom" as const }
                                   : {}),

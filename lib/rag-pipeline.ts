@@ -201,7 +201,7 @@ export async function rerankDocuments(
     let payload: Record<string, any> = {};
 
     if (provider === "cohere") {
-      const cohereKey = config.rerankKeySource === "custom" ? (config.rerankApiKey || "") : "";
+      const cohereKey = config.rerankApiKey?.trim() || "";
       if (!cohereKey) {
         console.warn("[RAG] Cohere rerank skipped: dedicated Cohere API key required.");
         return { docs: docs.slice(0, topN), reranked: false };
@@ -215,7 +215,7 @@ export async function rerankDocuments(
         top_n: topN,
       };
     } else if (provider === "voyage") {
-      const voyageKey = config.rerankKeySource === "custom" ? (config.rerankApiKey || "") : "";
+      const voyageKey = config.rerankApiKey?.trim() || "";
       if (!voyageKey) {
         console.warn("[RAG] Voyage rerank skipped: dedicated Voyage API key required.");
         return { docs: docs.slice(0, topN), reranked: false };
@@ -230,7 +230,17 @@ export async function rerankDocuments(
       };
     } else if (provider === "custom" && rerankBaseUrl) {
       endpoint = rerankBaseUrl;
-      if (rerankKey) headers["Authorization"] = `Bearer ${rerankKey}`;
+      const customKey =
+        config.rerankKeySource === "custom"
+          ? (config.rerankApiKey?.trim() || "")
+          : config.rerankKeySource === "embedding"
+          ? ((config.embeddingProvider || config.provider) === "custom"
+              ? (config.embeddingKeySource === "custom"
+                  ? (config.embeddingApiKey?.trim() || "")
+                  : (config.provider === "custom" ? (config.apiKey?.trim() || "") : ""))
+              : "")
+          : (config.provider === "custom" ? (config.apiKey?.trim() || "") : "");
+      if (customKey) headers["Authorization"] = `Bearer ${customKey}`;
       payload = {
         model: config.rerankModelId,
         query,

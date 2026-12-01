@@ -225,7 +225,9 @@ export async function DELETE(req: Request) {
 
     return NextResponse.json({ message: `Successfully deleted ${filename}` });
   } catch (error: any) {
-    console.error("[Documents] Delete error:", sanitizeLog(error.message || "Unknown error"));
-    return NextResponse.json({ error: "Failed to delete document" }, { status: 500 });
+    const msg = error?.message || "Failed to delete document";
+    console.error("[Documents] Delete error:", sanitizeLog(msg));
+    const isClientError = /required|invalid|must be|must use|must not|prohibited|disallowed|blocked|unsupported|malformed/i.test(msg);
+    return NextResponse.json({ error: isClientError ? sanitizeLog(msg) : "Failed to delete document" }, { status: isClientError ? 400 : 500 });
   }
 }

@@ -75,8 +75,12 @@ export async function POST(req: Request) {
     const rerankKey = config.rerankKeySource === "custom"
       ? (config.rerankApiKey || "")
       : config.rerankKeySource === "embedding"
-      ? (config.embeddingKeySource === "custom" ? (config.embeddingApiKey || config.apiKey || "") : (config.apiKey || ""))
-      : (config.apiKey || "");
+      ? ((config.embeddingProvider || config.provider) === "custom"
+          ? (config.embeddingKeySource === "custom"
+              ? (config.embeddingApiKey || "")
+              : (config.provider === "custom" ? (config.apiKey || "") : ""))
+          : "")
+      : (config.provider === "custom" ? (config.apiKey || "") : "");
     const rerankBaseUrl = config.rerankBaseUrl || config.baseUrl;
 
     const retrieval = await executeRetrievalPipeline({
@@ -161,7 +165,9 @@ export async function POST(req: Request) {
       authMode: auth.authMode,
     });
   } catch (error: any) {
-    console.error("[Enterprise Query] Error:", sanitizeLog(error?.message || "Unknown error"));
-    return NextResponse.json({ error: "Enterprise query failed" }, { status: 500 });
+    const msg = error?.message || "Enterprise query failed";
+    console.error("[Enterprise Query] Error:", sanitizeLog(msg));
+    const isClientError = /required|invalid|must be|must use|must not|prohibited|disallowed|blocked|unsupported|malformed|dedicated embedding/i.test(msg);
+    return NextResponse.json({ error: isClientError ? sanitizeLog(msg) : "Enterprise query failed" }, { status: isClientError ? 400 : 500 });
   }
 }

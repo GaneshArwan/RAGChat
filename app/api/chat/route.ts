@@ -85,14 +85,16 @@ export async function POST(req: Request) {
       return jsonError("API Key is required", 401);
     }
 
-    // Key Resolution based on Sources
-    const apiKey = (config.apiKey || "") as string;
-    const embeddingKey = config.embeddingKeySource === "custom" ? (config.embeddingApiKey || apiKey) : apiKey;
-    let rerankKey = apiKey; 
-    if (config.rerankKeySource === "custom") rerankKey = config.rerankApiKey || "";
-    else if (config.rerankKeySource === "embedding") rerankKey = embeddingKey;
-
-    const embeddingConfig = { ...config, apiKey: embeddingKey };
+    // Key Resolution based on Sources (prevent cross-provider key forwarding)
+    const rerankKey = config.rerankKeySource === "custom"
+      ? (config.rerankApiKey || "")
+      : config.rerankKeySource === "embedding"
+      ? ((config.embeddingProvider || config.provider) === "custom"
+          ? (config.embeddingKeySource === "custom"
+              ? (config.embeddingApiKey || "")
+              : (config.provider === "custom" ? (config.apiKey || "") : ""))
+          : "")
+      : (config.provider === "custom" ? (config.apiKey || "") : "");
     
     // Base URL Inheritance
     const embeddingBaseUrl = config.embeddingBaseUrl || config.baseUrl;
@@ -157,7 +159,7 @@ export async function POST(req: Request) {
 
             console.log(`[Chat] Vector Store (${config.vectorStoreProvider || "chroma"}) query starting for tenant=${tenantId} (${auth.authMode})...`);
             const adapter = getVectorStoreAdapter({
-              ...embeddingConfig,
+              ...config,
               tenantId,
               embeddingBaseUrl,
             } as AppConfig);

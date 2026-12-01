@@ -88,6 +88,7 @@ async function introspectAndRunMysql(
 ): Promise<{ sql: string; rows: any[]; schemaTables: string[] }> {
   const conn = await mysql.createConnection(mysqlConfig);
   conn.on("error", () => {});
+  let shouldDestroy = false;
   try {
     await conn.query({ sql: "START TRANSACTION READ ONLY", timeout: 10000 });
     const [colRows] = await conn.query({
@@ -131,15 +132,31 @@ async function introspectAndRunMysql(
       rows: Array.isArray(rows) ? rows : [],
       schemaTables: Array.from(byTable.keys()),
     };
-  } catch (err) {
-    try {
-      await conn.query("ROLLBACK");
-    } catch {
-      // Ignore rollback errors
+  } catch (err: any) {
+    if (err?.code === "PROTOCOL_SEQUENCE_TIMEOUT") {
+      shouldDestroy = true;
+    } else {
+      await conn.query({ sql: "ROLLBACK", timeout: 3000 }).catch(() => {
+        shouldDestroy = true;
+      });
     }
     throw err;
   } finally {
-    await conn.end().catch(() => {});
+    if (shouldDestroy) {
+      conn.destroy();
+    } else {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        conn.end().catch(() => {}),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            conn.destroy();
+            resolve();
+          }, 2000);
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+    }
   }
 }
 
@@ -291,7 +308,7 @@ export async function POST(req: Request) {
   } catch (error: any) {
     const msg = error?.message || "SQL query failed";
     console.error("[SQL Query] Error:", sanitizeLog(msg));
-    const isClientError = /required|prohibited|disallowed|only read-only|unbalanced|blocked|invalid/i.test(msg);
+    const isClientError = /required|prohibited|disallowed|only read-only|unbalanced|blocked|invalid|unsupported|malformed/i.test(msg);
     return NextResponse.json({ error: sanitizeLog(msg) }, { status: isClientError ? 400 : 500 });
   }
 }

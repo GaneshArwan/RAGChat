@@ -34,9 +34,22 @@ export function getChromaClient(url: string) {
 
 export function getEmbeddings(config: AppConfig) {
   const provider = config.embeddingProvider || config.provider;
-  const apiKey = config.embeddingKeySource === "custom" ? (config.embeddingApiKey || config.apiKey) : config.apiKey;
   const modelId = config.embeddingModelId;
   const baseUrl = config.embeddingBaseUrl || config.baseUrl;
+
+  let apiKey = "";
+  if (provider === "gemini" || provider === "openai") {
+    if (config.embeddingKeySource === "custom") {
+      apiKey = config.embeddingApiKey?.trim() || "";
+    } else if (config.provider === provider) {
+      apiKey = config.apiKey?.trim() || "";
+    } else {
+      throw new Error("Dedicated embedding API key is required when embedding provider differs from inference provider");
+    }
+    if (!apiKey) {
+      throw new Error(`API key is required for ${provider} embeddings`);
+    }
+  }
 
   switch (provider) {
     case "gemini":

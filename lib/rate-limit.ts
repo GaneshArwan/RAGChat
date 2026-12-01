@@ -14,6 +14,7 @@ interface IRedisClient {
   set(key: string, value: any, options?: { px: number }): Promise<any>;
   incr(key: string): Promise<number>;
   pexpire(key: string, ms: number): Promise<any>;
+  pttl(key: string): Promise<number>;
   close(): Promise<void> | void;
 }
 
@@ -49,6 +50,7 @@ class UpstashDriver implements IRedisClient {
   async set(key: string, value: any, options?: { px: number }) { return await this.client.set(key, value, options); }
   async incr(key: string) { return await this.client.incr(key); }
   async pexpire(key: string, ms: number) { return await this.client.pexpire(key, ms); }
+  async pttl(key: string) { return await this.client.pttl(key); }
   close() {}
 }
 
@@ -77,6 +79,7 @@ class StandardDriver implements IRedisClient {
   }
   async incr(key: string) { return await this.client.incr(key); }
   async pexpire(key: string, ms: number) { return await this.client.pexpire(key, ms); }
+  async pttl(key: string) { return await this.client.pttl(key); }
   close() { this.client.disconnect(); }
 }
 
@@ -128,7 +131,7 @@ export async function rateLimit(
     const key = `ratelimit:${scopedKey}`;
     try {
       const current = await redis.incr(key);
-      if (current === 1) {
+      if (current === 1 || (await redis.pttl(key)) < 0) {
         await redis.pexpire(key, effectiveTtlMs);
       }
       return current <= limit;

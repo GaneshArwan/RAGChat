@@ -164,18 +164,39 @@ export function validateSafeUrl(url: string): boolean {
   }
 }
 
+export function validateSafeHttpUrl(url: string, rejectQueryOrCreds: boolean = false): boolean {
+  try {
+    const parsed = new URL(url);
+    if (!["http:", "https:"].includes(parsed.protocol)) return false;
+    if (rejectQueryOrCreds && (parsed.search || parsed.hash || parsed.username || parsed.password)) {
+      return false;
+    }
+    return isSafeHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export const ProviderSchema = z.enum(["gemini", "openai", "anthropic", "custom", "cohere", "voyage", "default"]);
 
-const OptionalProvider = z.union([ProviderSchema, z.literal("")]).optional().transform(v => v === "" ? undefined : v);
+const InferenceProviderSchema = z.enum(["gemini", "openai", "anthropic", "custom"]);
+const OptionalEmbeddingProvider = z
+  .union([z.enum(["gemini", "openai", "custom"]), z.literal("")])
+  .optional()
+  .transform(v => (v === "" ? undefined : v));
+const OptionalRerankProvider = z
+  .union([z.enum(["default", "cohere", "voyage", "custom"]), z.literal("")])
+  .optional()
+  .transform(v => (v === "" ? undefined : v));
 
 export const ConfigSchema = z.object({
-  provider: ProviderSchema,
+  provider: InferenceProviderSchema,
   apiKey: z.string().optional(),
   modelId: z.string().min(1).max(128).regex(/^[^\r\n]+$/),
   baseUrl: z.string().optional(),
   
   // Embedding Overrides
-  embeddingProvider: OptionalProvider,
+  embeddingProvider: OptionalEmbeddingProvider,
   embeddingModelId: z.string().optional(),
   embeddingKeySource: z.enum(["main", "custom"]).default("main"),
   embeddingApiKey: z.string().optional(), // If empty, use apiKey
@@ -183,7 +204,7 @@ export const ConfigSchema = z.object({
   
   // Reranking Controls
   useReranking: z.boolean().default(false),
-  rerankProvider: OptionalProvider,
+  rerankProvider: OptionalRerankProvider,
   rerankModelId: z.string().optional(),
   rerankKeySource: z.enum(["main", "embedding", "custom"]).default("main"),
   rerankApiKey: z.string().optional(), // If empty, use apiKey or fallback
@@ -228,10 +249,14 @@ export const ConfigSchema = z.object({
   redisRateLimitTtl: z.number().min(1).default(60),
   redisCacheTtl: z.number().min(60).default(3600),
 }).refine(data => {
-  if (data.baseUrl && !validateSafeUrl(data.baseUrl)) return false;
-  if (data.embeddingBaseUrl && !validateSafeUrl(data.embeddingBaseUrl)) return false;
-  if (data.rerankBaseUrl && !validateSafeUrl(data.rerankBaseUrl)) return false;
-  if (data.vectorStoreUrl && !validateSafeUrl(data.vectorStoreUrl)) return false;
+  if (data.baseUrl && !validateSafeHttpUrl(data.baseUrl)) return false;
+  if (data.embeddingBaseUrl && !validateSafeHttpUrl(data.embeddingBaseUrl)) return false;
+  if (data.rerankBaseUrl && !validateSafeHttpUrl(data.rerankBaseUrl)) return false;
+  if (data.vectorStoreUrl && !validateSafeHttpUrl(data.vectorStoreUrl, true)) return false;
+  if (data.vectorStoreProvider === "qdrant" && data.vectorStoreIndex) {
+    const idx = data.vectorStoreIndex.trim();
+    if (!idx || idx === "." || idx === ".." || /[\r\n\0]/.test(idx)) return false;
+  }
   if (data.redisUrl && !validateSafeUrl(data.redisUrl)) return false;
   if (data.redisHost && !isSafeHost(data.redisHost)) return false;
   return true;

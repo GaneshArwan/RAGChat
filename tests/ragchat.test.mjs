@@ -1394,3 +1394,100 @@ test("loop sweep 17 hardening: exact-bound stream cancel, pre-split section/boun
     await new Promise((resolve) => srv.close(resolve));
   }
 });
+
+test("loop sweep 18 hardening: cross-provider embedding/rerank key isolation, headless rerankApiKey, ConfigSchema tightening", async () => {
+  assert.throws(
+    () =>
+      embeddings.getEmbeddings({
+        provider: "anthropic",
+        apiKey: "sk-ant-secret",
+        modelId: "claude-sonnet-4-5",
+        embeddingProvider: "openai",
+        embeddingKeySource: "main",
+      }),
+    /Dedicated embedding API key is required/
+  );
+  assert.throws(
+    () =>
+      embeddings.getEmbeddings({
+        provider: "anthropic",
+        apiKey: "sk-ant-secret",
+        modelId: "claude-sonnet-4-5",
+        embeddingProvider: "openai",
+        embeddingKeySource: "custom",
+        embeddingApiKey: "",
+      }),
+    /API key is required for openai embeddings/
+  );
+
+  assert.equal(
+    config.ConfigSchema.safeParse({ provider: "cohere", apiKey: "k", modelId: "m" }).success,
+    false
+  );
+  assert.equal(
+    config.ConfigSchema.safeParse({
+      provider: "openai",
+      apiKey: "k",
+      modelId: "gpt-4o-mini",
+      embeddingProvider: "anthropic",
+    }).success,
+    false
+  );
+  assert.equal(
+    config.ConfigSchema.safeParse({
+      provider: "openai",
+      apiKey: "k",
+      modelId: "gpt-4o-mini",
+      vectorStoreProvider: "qdrant",
+      vectorStoreUrl: "redis://example.com:6379",
+    }).success,
+    false
+  );
+  assert.equal(
+    config.ConfigSchema.safeParse({
+      provider: "openai",
+      apiKey: "k",
+      modelId: "gpt-4o-mini",
+      vectorStoreProvider: "qdrant",
+      vectorStoreIndex: "..",
+    }).success,
+    false
+  );
+
+  let seenAuth = "unset";
+  const srv = http.createServer((req, res) => {
+    seenAuth = String(req.headers.authorization || "");
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ results: [{ index: 1 }, { index: 0 }] }));
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const addr = srv.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+
+  try {
+    const docs = [
+      new Document({ pageContent: "doc1", metadata: { filename: "a.txt", page: 1 } }),
+      new Document({ pageContent: "doc2", metadata: { filename: "b.txt", page: 1 } }),
+    ];
+    const customRes = await ragPipeline.rerankDocuments(
+      "q",
+      docs,
+      {
+        provider: "openai",
+        apiKey: "sk-main-llm-secret",
+        modelId: "gpt-4o-mini",
+        useReranking: true,
+        rerankProvider: "custom",
+        rerankKeySource: "main",
+      },
+      "sk-main-llm-secret",
+      `http://127.0.0.1:${port}/rerank`,
+      2
+    );
+    assert.equal(customRes.reranked, true);
+    assert.equal(seenAuth, "");
+  } finally {
+    await connectorTypes.closeSafeDispatcher();
+    await new Promise((resolve) => srv.close(resolve));
+  }
+});

@@ -213,12 +213,16 @@ func processBatch(ctx context.Context, req ProcessRequest) ProcessResponse {
 			}
 
 			content := d.Content
+			section := d.Section
 			redactions := 0
 			if req.EnablePiiRedaction {
+				var secRedactions int
 				content, redactions = redactPII(content)
+				section, secRedactions = redactPII(section)
+				redactions += secRedactions
 			}
 			hash := sha256Hex(d.Content)
-			chunks := splitChunks(content, d.Filename, d.Page, d.Section, req.ChunkSize, req.ChunkOverlap)
+			chunks := splitChunks(content, d.Filename, d.Page, section, req.ChunkSize, req.ChunkOverlap)
 			results[idx] = ProcessDocResult{
 				Filename:   d.Filename,
 				Hash:       hash,

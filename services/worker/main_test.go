@@ -193,3 +193,36 @@ func TestProcessBlankDocumentReturnsEmptyChunksArray(t *testing.T) {
 		t.Fatalf("expected empty JSON array chunks:[], got %s", rec.Body.String())
 	}
 }
+
+func TestProcessRedactsSectionPII(t *testing.T) {
+	payload := ProcessRequest{
+		EnablePiiRedaction: true,
+		Documents: []ProcessDocInput{{
+			Filename: "mail.txt",
+			Section:  "Contact bob@example.com / 123-45-6789",
+			Content:  "Body text",
+		}},
+	}
+	body, _ := json.Marshal(payload)
+	req := httptest.NewRequest(http.MethodPost, "/v1/process", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	newRouter().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	var resp ProcessResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+	if resp.Results[0].Redactions != 2 {
+		t.Fatalf("expected 2 section redactions, got %d", resp.Results[0].Redactions)
+	}
+	ch := resp.Results[0].Chunks[0]
+	if strings.Contains(ch.Section, "bob@example.com") || strings.Contains(ch.Section, "123-45-6789") {
+		t.Fatalf("section leaked PII: %s", ch.Section)
+	}
+	if strings.Contains(ch.PageContent, "bob@example.com") || strings.Contains(ch.PageContent, "123-45-6789") {
+		t.Fatalf("pageContent header leaked PII: %s", ch.PageContent)
+	}
+}

@@ -250,7 +250,9 @@ export async function POST(req: Request) {
       redactions: totalRedactions,
     });
   } catch (error: any) {
-    console.error("Upload error:", sanitizeLog(error.message || "Unknown error"));
-    return NextResponse.json({ error: "Failed to process documents" }, { status: 500 });
+    const msg = error?.message || "Failed to process documents";
+    console.error("Upload error:", sanitizeLog(msg));
+    const isClientError = /required|invalid|must be|must use|must not|prohibited|disallowed|blocked|unsupported|malformed|dedicated embedding/i.test(msg);
+    return NextResponse.json({ error: isClientError ? sanitizeLog(msg) : "Failed to process documents" }, { status: isClientError ? 400 : 500 });
   }
 }

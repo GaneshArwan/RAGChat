@@ -86,7 +86,9 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ summary });
   } catch (error: any) {
-    console.error("[Eval] Error:", sanitizeLog(error?.message || "Unknown error"));
-    return NextResponse.json({ error: sanitizeLog(error?.message || "Evaluation failed") }, { status: 500 });
+    const msg = error?.message || "Evaluation failed";
+    console.error("[Eval] Error:", sanitizeLog(msg));
+    const isClientError = /required|invalid|must be|must use|must not|prohibited|disallowed|blocked|unsupported|malformed|dedicated embedding/i.test(msg);
+    return NextResponse.json({ error: isClientError ? sanitizeLog(msg) : "Evaluation failed" }, { status: isClientError ? 400 : 500 });
   }
 }
