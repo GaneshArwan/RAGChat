@@ -10,10 +10,11 @@ import { rateLimit } from "@/lib/rate-limit";
 import { sanitizeLog, isSafeFilename, getClientIp, readFormDataBounded, PayloadTooLargeError } from "@/lib/validation";
 import { parseCsv } from "@/lib/connectors/types";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
+import { getEmbeddings } from "@/lib/embeddings";
 import { clampWriteRoles, getProtectedFilenames, normalizeRoles, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { getModelProvider } from "@/lib/models";
 import { resolveAuthContext } from "@/lib/auth";
-import { checkDeltaHash, commitContentHashes, prepareStaleCleanup } from "@/lib/jobs";
+import { checkDeltaHash, commitContentHashes, computeStoreKey, prepareStaleCleanup } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp"]);
@@ -215,11 +216,13 @@ export async function POST(req: Request) {
     }
 
     if (allDocs.length > 0) {
+      getEmbeddings(config);
+      const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
       for (const p of pendingHashes) {
         await prepareStaleCleanup(tenantId, p.filename, adapter, p.storeKey, p.hadExisting);
       }
       await adapter.indexDocuments(allDocs);
-      indexGraphFromDocs(allDocs, tenantId);
+      indexGraphFromDocs(allDocs, tenantId, storeKey);
       commitContentHashes(tenantId, pendingHashes);
     }
 

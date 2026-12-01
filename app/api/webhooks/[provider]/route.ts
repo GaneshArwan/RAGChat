@@ -7,8 +7,9 @@ import { rateLimit } from "@/lib/rate-limit";
 import { getClientIp, isSafeFilename, PayloadTooLargeError, readRequestTextBounded, sanitizeLog } from "@/lib/validation";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
+import { getEmbeddings } from "@/lib/embeddings";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
-import { checkDeltaHash, commitContentHashes, enqueueIngestJob, prepareStaleCleanup } from "@/lib/jobs";
+import { checkDeltaHash, commitContentHashes, computeStoreKey, enqueueIngestJob, prepareStaleCleanup } from "@/lib/jobs";
 import { getProtectedFilenames, recordAuditEvent } from "@/lib/security";
 import { sanitizeConnectorSourceName } from "@/lib/connectors/types";
 
@@ -222,6 +223,14 @@ export async function POST(
     }
 
     const config = parsedConfig.data;
+    try {
+      getEmbeddings(config);
+    } catch (embErr: any) {
+      return NextResponse.json(
+        { error: sanitizeLog(embErr?.message || "Invalid embedding configuration") },
+        { status: 400 }
+      );
+    }
     // Webhook payloads never grant admin privileges; clamp writes to ["member"]
     const roles = ["member"];
     const job = enqueueIngestJob(tenantId, `webhook:${provider}`, async () => {
@@ -267,11 +276,13 @@ export async function POST(
       }
 
       if (allChunks.length > 0) {
+        getEmbeddings(config);
+        const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
         for (const p of pendingHashes) {
           await prepareStaleCleanup(tenantId, p.filename, adapter, p.storeKey, p.hadExisting);
         }
         await adapter.indexDocuments(allChunks);
-        indexGraphFromDocs(allChunks, tenantId);
+        indexGraphFromDocs(allChunks, tenantId, storeKey);
         commitContentHashes(tenantId, pendingHashes);
       }
 

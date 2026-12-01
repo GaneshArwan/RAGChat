@@ -6,6 +6,7 @@ import { sanitizeLog } from "./validation";
 import type { IVectorStoreAdapter } from "./vector-store";
 import { PipelineTracer, StageTrace } from "./telemetry";
 import { queryGraphContext } from "./graph-rag";
+import { computeStoreKey } from "./jobs";
 import { readResponseJsonBounded, safeFetch } from "./connectors/types";
 import { bm25ViaWorkerOrLocal } from "./worker-client";
 
@@ -530,7 +531,8 @@ export async function executeRetrievalPipeline(params: {
   const finalDocs = dedupeDocs(rerankResult.docs);
   let graphHits = 0;
   if (config.useGraphRag) {
-    const graphResult = queryGraphContext(standaloneQuery || rawQuery, tenantId, filenames, 10, userRoles);
+    const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
+    const graphResult = queryGraphContext(standaloneQuery || rawQuery, tenantId, filenames, 10, userRoles, storeKey);
     graphHits = graphResult.edges.length;
     if (graphResult.summary) {
       finalDocs.unshift(

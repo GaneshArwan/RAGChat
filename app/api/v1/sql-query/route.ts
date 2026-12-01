@@ -8,7 +8,7 @@ import { getModelProvider } from "@/lib/models";
 import { rateLimit } from "@/lib/rate-limit";
 import { getClientIp, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
 import { assertReadOnlySelect, buildMysqlClientConfig, buildPgClientConfig, closePgClientBounded, rollbackPgClientBounded } from "@/lib/connectors/types";
-import { checkBearerAuth, recordAuditEvent, redactObjectPii, shouldRecordAudit } from "@/lib/security";
+import { checkBearerAuth, recordAuditEvent, redactObjectPii, redactPii, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
 
 const SqlQuerySchema = z.object({
@@ -24,6 +24,72 @@ function extractCleanSql(rawText: string): string {
   const candidate = (fenced ? fenced[1] : rawText).trim();
   // Strip trailing semicolon for subquery wrapping
   return candidate.replace(/;+\s*$/, "").trim();
+}
+
+function boundSqlCell(v: any, maxCellChars: number): any {
+  if (v === null || v === undefined || typeof v === "number" || typeof v === "boolean") {
+    return v;
+  }
+  if (Buffer.isBuffer(v) || ArrayBuffer.isView(v)) {
+    return `[BINARY:${v.byteLength} bytes]`;
+  }
+  if (typeof v === "bigint") {
+    return v.toString();
+  }
+  if (v instanceof Date) {
+    return v.toISOString();
+  }
+  if (typeof v === "string") {
+    return v.length > maxCellChars ? v.slice(0, maxCellChars) + "..." : v;
+  }
+  try {
+    const serialized = JSON.stringify(v, (_k, val) => {
+      if (Buffer.isBuffer(val) || ArrayBuffer.isView(val)) {
+        return `[BINARY:${val.byteLength} bytes]`;
+      }
+      if (typeof val === "bigint") {
+        return val.toString();
+      }
+      return val;
+    });
+    if (serialized && serialized.length > maxCellChars) {
+      return serialized.slice(0, maxCellChars) + "...";
+    }
+    return serialized ? JSON.parse(serialized) : v;
+  } catch {
+    const str = String(v);
+    return str.length > maxCellChars ? str.slice(0, maxCellChars) + "..." : str;
+  }
+}
+
+function boundSqlRows(
+  rows: any[],
+  maxCellChars: number = 2000,
+  maxTotalChars: number = 250_000
+): { rows: any[]; truncated: boolean } {
+  const out: any[] = [];
+  let totalChars = 0;
+  let truncated = false;
+
+  for (const row of rows) {
+    let boundedRow: any;
+    if (row && typeof row === "object" && !Array.isArray(row)) {
+      boundedRow = {};
+      for (const [k, v] of Object.entries(row)) {
+        boundedRow[k] = boundSqlCell(v, maxCellChars);
+      }
+    } else {
+      boundedRow = boundSqlCell(row, maxCellChars);
+    }
+    const rowLen = JSON.stringify(boundedRow)?.length || 2;
+    if (totalChars + rowLen > maxTotalChars && out.length > 0) {
+      truncated = true;
+      break;
+    }
+    out.push(boundedRow);
+    totalChars += rowLen;
+  }
+  return { rows: out, truncated };
 }
 
 async function introspectAndRunPostgres(
@@ -234,6 +300,7 @@ export async function POST(req: Request) {
         ? await buildPgClientConfig(connStr, isClientConnStr)
         : await buildMysqlClientConfig(connStr, isClientConnStr);
 
+    const effectiveQuestion = config.enablePiiRedaction ? redactPii(question).text : question;
     const model = getModelProvider(config);
     const buildSql = async (schemaSummary: string) => {
       const dialect = dbType === "postgres" ? "PostgreSQL" : "MySQL";
@@ -250,7 +317,7 @@ export async function POST(req: Request) {
           `- Never emit DDL/DML (INSERT, UPDATE, DELETE, DROP, ALTER, CREATE, COPY).\n` +
           `- Return ONLY the SQL statement with no explanation.\n\n` +
           `SCHEMA:\n${schemaSummary}`,
-        prompt: question,
+        prompt: effectiveQuestion,
       });
       return extractCleanSql(text);
     };
@@ -265,8 +332,9 @@ export async function POST(req: Request) {
             buildSql
           );
 
-    const safeRows = config.enablePiiRedaction ? redactObjectPii(result.rows).value : result.rows;
-    const safeRowsText = JSON.stringify(safeRows, null, 2);
+    const bounded = boundSqlRows(result.rows);
+    const safeRows = config.enablePiiRedaction ? redactObjectPii(bounded.rows).value : bounded.rows;
+    const safeRowsText = JSON.stringify(safeRows, null, 2).slice(0, 12000);
 
     const { text: answer } = await generateText({
       model,
@@ -275,7 +343,7 @@ export async function POST(req: Request) {
       abortSignal: AbortSignal.timeout(20000),
       system:
         `Summarize the SQL query results concisely and accurately using ONLY the returned rows below.`,
-      prompt: `Question: ${question}\nExecuted SQL: ${result.sql}\nRows (${result.rows.length}):\n${safeRowsText.slice(0, 12000)}`,
+      prompt: `Question: ${effectiveQuestion}\nExecuted SQL: ${result.sql}\nRows (${result.rows.length}${bounded.truncated ? ", truncated" : ""}):\n${safeRowsText}`,
     });
 
     if (shouldRecordAudit(config.enableAuditLog, auth.authMode, true)) {
@@ -295,10 +363,11 @@ export async function POST(req: Request) {
     }
 
     return NextResponse.json({
-      question,
+      question: effectiveQuestion,
       dbType,
       sql: result.sql,
       rowCount: result.rows.length,
+      truncated: bounded.truncated,
       rows: safeRows,
       schemaTables: result.schemaTables,
       answer,

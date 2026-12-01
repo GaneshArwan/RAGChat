@@ -1571,3 +1571,87 @@ test("loop sweep 19: getModelProvider env-fallback prevention, bounded pg teardo
   assert.match(formatted, /\.\.\. \(truncated\)/);
   assert.ok(formatted.length < 250);
 });
+
+test("loop sweep 20: store-scoped GraphRAG & hash isolation and binary-safe redactObjectPii", () => {
+  const storeKeyA = jobs.computeStoreKey("chroma", "rag-chat", "http://localhost:8000");
+  const storeKeyB = jobs.computeStoreKey("chroma", "alt-collection", "http://localhost:8000");
+  assert.notEqual(storeKeyA, storeKeyB);
+
+  // Admin writes secret-plan.txt to storeKeyA
+  graphRag.indexGraphFromDocs(
+    [
+      new Document({
+        pageContent: "AlphaVault connects to CoreLedger for treasury settlement.",
+        metadata: { filename: "secret-plan.txt", allowedRoles: "admin" },
+      }),
+    ],
+    "acme",
+    storeKeyA
+  );
+
+  // Member writes same filename secret-plan.txt to storeKeyB
+  graphRag.indexGraphFromDocs(
+    [
+      new Document({
+        pageContent: "EvilNode replaces AlphaVault in shadow store.",
+        metadata: { filename: "secret-plan.txt", allowedRoles: "member" },
+      }),
+    ],
+    "acme",
+    storeKeyB
+  );
+
+  // Admin querying storeKeyA sees only AlphaVault->CoreLedger, never EvilNode
+  const resA = graphRag.queryGraphContext("AlphaVault", "acme", ["secret-plan.txt"], 10, ["admin"], storeKeyA);
+  assert.equal(resA.edges.length, 1);
+  assert.equal(resA.edges[0].target, "CoreLedger");
+  assert.equal(resA.edges.some((e) => e.source === "EvilNode"), false);
+
+  // Deleting from storeKeyB does NOT delete storeKeyA's triples
+  graphRag.deleteGraphByDoc("secret-plan.txt", "acme", storeKeyB);
+  const resAAfterDeleteB = graphRag.queryGraphContext("AlphaVault", "acme", ["secret-plan.txt"], 10, ["admin"], storeKeyA);
+  assert.equal(resAAfterDeleteB.edges.length, 1);
+
+  // Hash isolation across stores
+  const mockAdapter = { provider: "chroma" };
+  const hA = jobs.checkDeltaHash("acme", "secret-plan.txt", "v1", mockAdapter, {
+    storeIndex: "rag-chat",
+    storeUrl: "http://localhost:8000",
+  });
+  const hB = jobs.checkDeltaHash("acme", "secret-plan.txt", "v1", mockAdapter, {
+    storeIndex: "alt-collection",
+    storeUrl: "http://localhost:8000",
+  });
+  jobs.commitContentHashes("acme", [
+    { filename: "secret-plan.txt", hash: hA.hash, storeKey: hA.storeKey },
+    { filename: "secret-plan.txt", hash: hB.hash, storeKey: hB.storeKey },
+  ]);
+  jobs.clearContentHash("acme", "secret-plan.txt", hB.storeKey);
+
+  assert.equal(
+    jobs.checkDeltaHash("acme", "secret-plan.txt", "v1", mockAdapter, {
+      storeIndex: "rag-chat",
+      storeUrl: "http://localhost:8000",
+    }).changed,
+    false
+  );
+  assert.equal(
+    jobs.checkDeltaHash("acme", "secret-plan.txt", "v1", mockAdapter, {
+      storeIndex: "alt-collection",
+      storeUrl: "http://localhost:8000",
+    }).changed,
+    true
+  );
+
+  // Binary-safe redactObjectPii
+  const redacted = security.redactObjectPii([
+    {
+      raw: Buffer.from("secret-bytes"),
+      arr: new Uint8Array([1, 2, 3]),
+      email: "alice@example.com",
+    },
+  ]);
+  assert.equal(redacted.value[0].raw, "[BINARY:12 bytes]");
+  assert.equal(redacted.value[0].arr, "[BINARY:3 bytes]");
+  assert.equal(redacted.value[0].email, "[REDACTED_EMAIL]");
+});

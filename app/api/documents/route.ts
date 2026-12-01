@@ -6,7 +6,7 @@ import { sanitizeLog, isSafeFilename, getClientIp, readRequestJsonBounded, Paylo
 import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
 import { recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
-import { clearContentHash } from "@/lib/jobs";
+import { clearContentHash, computeStoreKey } from "@/lib/jobs";
 import { deleteGraphByDoc } from "@/lib/graph-rag";
 
 /**
@@ -207,9 +207,12 @@ export async function DELETE(req: Request) {
         return NextResponse.json({ error: "Forbidden or document not found for your role" }, { status: 403 });
       }
     }
+    const effectiveUrl = validConfig ? validConfig.vectorStoreUrl : config?.vectorStoreUrl;
+    const effectiveIndex = validConfig ? validConfig.vectorStoreIndex : config?.vectorStoreIndex;
+    const storeKey = computeStoreKey(adapter.provider, effectiveIndex, effectiveUrl);
     await adapter.deleteByFilename(filename, tenantId);
-    clearContentHash(tenantId, filename);
-    deleteGraphByDoc(filename, tenantId);
+    clearContentHash(tenantId, filename, storeKey);
+    deleteGraphByDoc(filename, tenantId, storeKey);
 
     if (shouldRecordAudit(validConfig?.enableAuditLog, auth.authMode)) {
       recordAuditEvent({

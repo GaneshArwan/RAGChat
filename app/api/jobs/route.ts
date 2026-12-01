@@ -8,9 +8,10 @@ import { ConnectorPayloadSchema, usesServerConnectorEnv } from "@/lib/connectors
 import { runConnector } from "@/lib/connectors/registry";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
+import { getEmbeddings } from "@/lib/embeddings";
 import { clampWriteRoles, getProtectedFilenames, hasDocumentAccess, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
-import { checkDeltaHash, commitContentHashes, enqueueIngestJob, getJob, listJobs, prepareStaleCleanup } from "@/lib/jobs";
+import { checkDeltaHash, commitContentHashes, computeStoreKey, enqueueIngestJob, getJob, listJobs, prepareStaleCleanup } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const MAX_CHUNKS_PER_BATCH = 2000;
@@ -112,6 +113,15 @@ export async function POST(req: Request) {
     const roles = clampWriteRoles(allowedRoles, auth);
     const sourceLabel = connector ? connector.type : "api_batch";
 
+    try {
+      getEmbeddings(config);
+    } catch (embErr: any) {
+      return NextResponse.json(
+        { error: sanitizeLog(embErr?.message || "Invalid embedding configuration") },
+        { status: 400 }
+      );
+    }
+
     const job = enqueueIngestJob(tenantId, sourceLabel, async () => {
       const adapter = getVectorStoreAdapter({ ...config, tenantId });
       const protectedFiles = await getProtectedFilenames(adapter, tenantId, auth.roles);
@@ -166,11 +176,13 @@ export async function POST(req: Request) {
         }
 
         if (allChunks.length > 0) {
+          getEmbeddings(config);
+          const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
           for (const p of pendingHashes) {
             await prepareStaleCleanup(tenantId, p.filename, adapter, p.storeKey, p.hadExisting);
           }
           await adapter.indexDocuments(allChunks);
-          indexGraphFromDocs(allChunks, tenantId);
+          indexGraphFromDocs(allChunks, tenantId, storeKey);
           commitContentHashes(tenantId, pendingHashes);
         }
 

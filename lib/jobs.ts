@@ -95,6 +95,18 @@ function makeHashKey(tenantId: string, filename: string, storeKey?: string): str
   return storeKey ? `${tenantId}::${storeKey}::${filename}` : `${tenantId}::${filename}`;
 }
 
+export function computeStoreKey(
+  provider?: string,
+  storeIndex?: string,
+  storeUrl?: string
+): string {
+  const normalizedUrl = storeUrl?.trim().toLowerCase();
+  const urlSuffix = normalizedUrl
+    ? `:${crypto.createHash("sha256").update(normalizedUrl, "utf8").digest("hex").slice(0, 12)}`
+    : "";
+  return `${provider || "default"}:${storeIndex?.trim() || "default"}${urlSuffix}`;
+}
+
 /**
  * Non-destructive delta-sync check: returns whether file changed for the given store/URL/ACL/PII config.
  */
@@ -106,11 +118,7 @@ export function checkDeltaHash(
   options?: DeltaCheckOptions
 ): { changed: boolean; hash: string; storeKey: string; hadExisting: boolean } {
   ensureHashesHydrated();
-  const normalizedUrl = options?.storeUrl?.trim().toLowerCase();
-  const urlSuffix = normalizedUrl
-    ? `:${crypto.createHash("sha256").update(normalizedUrl, "utf8").digest("hex").slice(0, 12)}`
-    : "";
-  const storeKey = `${adapter.provider || "default"}:${options?.storeIndex || "default"}${urlSuffix}`;
+  const storeKey = computeStoreKey(adapter.provider, options?.storeIndex, options?.storeUrl);
   const key = makeHashKey(tenantId, filename, storeKey);
   const normalizedRoles = [...(options?.allowedRoles || [])].sort();
   const hashInput = `${content}\0${JSON.stringify(normalizedRoles)}\0${options?.enablePiiRedaction ? "1" : "0"}`;
@@ -132,7 +140,7 @@ export async function prepareStaleCleanup(
   clearLegacyKey: boolean = false
 ): Promise<void> {
   await adapter.deleteByFilename(filename, tenantId).catch(() => {});
-  deleteGraphByDoc(filename, tenantId);
+  deleteGraphByDoc(filename, tenantId, storeKey);
   if (hadExisting) {
     const key = makeHashKey(tenantId, filename, storeKey);
     contentHashRegistry.delete(key);
@@ -182,8 +190,13 @@ export function commitContentHash(tenantId: string, filename: string, hash: stri
   commitContentHashes(tenantId, [{ filename, hash, storeKey }]);
 }
 
-export function clearContentHash(tenantId: string, filename: string) {
+export function clearContentHash(tenantId: string, filename: string, storeKey?: string) {
   ensureHashesHydrated();
+  if (storeKey) {
+    contentHashRegistry.delete(makeHashKey(tenantId, filename, storeKey));
+    persistHashes();
+    return;
+  }
   const legacyKey = `${tenantId}::${filename}`;
   contentHashRegistry.delete(legacyKey);
   const tenantPrefix = `${tenantId}::`;

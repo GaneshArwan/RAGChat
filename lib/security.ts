@@ -60,6 +60,9 @@ export function redactObjectPii<T>(value: T): { value: T; redactions: number } {
     if (Array.isArray(node)) {
       return node.map(walk);
     }
+    if (Buffer.isBuffer(node) || ArrayBuffer.isView(node)) {
+      return `[BINARY:${node.byteLength} bytes]`;
+    }
     if (node && typeof node === "object" && !(node instanceof Date)) {
       const out: Record<string, any> = {};
       for (const [k, v] of Object.entries(node)) {

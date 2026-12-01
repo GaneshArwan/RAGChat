@@ -12,8 +12,13 @@ export interface GraphEdge {
   allowedRoles?: string;
 }
 
-const MAX_TENANTS = 100;
+const MAX_GRAPH_SCOPES = 200;
 const MAX_EDGES_PER_TENANT = 600;
+
+function makeGraphScopeKey(tenantId: string, storeKey?: string): string {
+  const safeTenant = tenantId || "default";
+  return storeKey ? `${safeTenant}::${storeKey}` : safeTenant;
+}
 
 const g = globalThis as unknown as {
   __ragchatGraphStore?: Map<string, GraphEdge[]>;
@@ -146,15 +151,16 @@ export function extractGraphTriples(
   return edges;
 }
 
-export function indexGraphFromDocs(docs: Document[], tenantId: string): number {
+export function indexGraphFromDocs(docs: Document[], tenantId: string, storeKey?: string): number {
   ensureGraphHydrated();
   const safeTenant = tenantId || "default";
-  if (!graphStore.has(safeTenant) && graphStore.size >= MAX_TENANTS) {
+  const scopeKey = makeGraphScopeKey(safeTenant, storeKey);
+  if (!graphStore.has(scopeKey) && graphStore.size >= MAX_GRAPH_SCOPES) {
     const oldestKey = graphStore.keys().next().value;
     if (oldestKey) graphStore.delete(oldestKey);
   }
 
-  const existing = graphStore.get(safeTenant) || [];
+  const existing = graphStore.get(scopeKey) || [];
   const incomingDocNames = new Set(
     docs.map((d) => String(d.metadata?.filename || d.metadata?.source || "unknown"))
   );
@@ -174,18 +180,18 @@ export function indexGraphFromDocs(docs: Document[], tenantId: string): number {
   }
 
   const combined = [...retained, ...newEdges].slice(-MAX_EDGES_PER_TENANT);
-  graphStore.set(safeTenant, combined);
+  graphStore.set(scopeKey, combined);
   persistGraphState();
   return newEdges.length;
 }
 
-export function deleteGraphByDoc(docName: string, tenantId: string): void {
+export function deleteGraphByDoc(docName: string, tenantId: string, storeKey?: string): void {
   ensureGraphHydrated();
-  const safeTenant = tenantId || "default";
-  const existing = graphStore.get(safeTenant);
+  const scopeKey = makeGraphScopeKey(tenantId, storeKey);
+  const existing = graphStore.get(scopeKey);
   if (!existing) return;
   graphStore.set(
-    safeTenant,
+    scopeKey,
     existing.filter((e) => e.docName !== docName)
   );
   persistGraphState();
@@ -196,12 +202,14 @@ export function queryGraphContext(
   tenantId: string,
   activeFilenames?: string[],
   limit = 12,
-  userRoles?: string[]
+  userRoles?: string[],
+  storeKey?: string
 ): { summary: string; edges: GraphEdge[]; matchedEntities: string[] } {
   ensureGraphHydrated();
   const safeTenant = tenantId || "default";
+  const scopeKey = makeGraphScopeKey(safeTenant, storeKey);
   const roles = userRoles && userRoles.length > 0 ? userRoles : ["member"];
-  const tenantEdges = (graphStore.get(safeTenant) || []).filter((e) =>
+  const tenantEdges = (graphStore.get(scopeKey) || []).filter((e) =>
     hasDocumentAccess({ tenantId: safeTenant, allowedRoles: e.allowedRoles }, safeTenant, roles)
   );
   if (tenantEdges.length === 0) {
@@ -275,8 +283,8 @@ export function queryGraphContext(
   };
 }
 
-export function getGraphStats(tenantId: string): { edgeCount: number } {
+export function getGraphStats(tenantId: string, storeKey?: string): { edgeCount: number } {
   ensureGraphHydrated();
-  const safeTenant = tenantId || "default";
-  return { edgeCount: (graphStore.get(safeTenant) || []).length };
+  const scopeKey = makeGraphScopeKey(tenantId, storeKey);
+  return { edgeCount: (graphStore.get(scopeKey) || []).length };
 }
