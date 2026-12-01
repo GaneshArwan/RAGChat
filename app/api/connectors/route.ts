@@ -67,10 +67,10 @@ export async function POST(req: Request) {
     }
 
     getEmbeddings(config);
-    const rawDocs = await runConnector(connector);
     const tenantId = auth.tenantId;
     const roles = clampWriteRoles(allowedRoles, auth);
     const adapter = getVectorStoreAdapter({ ...config, tenantId });
+    const rawDocs = await runConnector(connector);
     const protectedFiles = await getProtectedFilenames(adapter, tenantId, auth.roles);
 
     const allChunks: Document[] = [];

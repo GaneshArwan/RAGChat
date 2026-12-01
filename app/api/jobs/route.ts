@@ -116,9 +116,10 @@ export async function POST(req: Request) {
 
     try {
       getEmbeddings(config);
+      getVectorStoreAdapter({ ...config, tenantId });
     } catch (embErr: any) {
       return NextResponse.json(
-        { error: sanitizeLog(embErr?.message || "Invalid embedding configuration") },
+        { error: sanitizeLog(embErr?.message || "Invalid embedding or vector store configuration") },
         { status: 400 }
       );
     }

@@ -264,6 +264,14 @@ export function formatPgVectorIndexNames(table: string): { tenantFile: string; t
   };
 }
 
+export function sanitizePgText(str: string): string {
+  return str.replace(/\u0000/g, "");
+}
+
+export function sanitizePgJson(obj: unknown): string {
+  return (JSON.stringify(obj ?? {}) || "{}").replace(/\\u0000/g, "");
+}
+
 export class QdrantAdapter implements IVectorStoreAdapter {
   provider: "qdrant" = "qdrant";
   private config?: AppConfig;
@@ -942,9 +950,13 @@ export class PgVectorAdapter implements IVectorStoreAdapter {
     }
   }
 
-  private async ensureTable(client: PgClient): Promise<void> {
+  private getTableCacheKey(): string {
     const connHash = crypto.createHash("sha256").update(this.connStr, "utf8").digest("hex").slice(0, 16);
-    const cacheKey = `${connHash}::${this.table}`;
+    return `${connHash}::${this.table}`;
+  }
+
+  private async ensureTable(client: PgClient): Promise<void> {
+    const cacheKey = this.getTableCacheKey();
     if (pgvectorEnsuredTables.has(cacheKey)) return;
 
     const ext = await client.query("SELECT 1 FROM pg_extension WHERE extname = 'vector'");
@@ -981,7 +993,7 @@ export class PgVectorAdapter implements IVectorStoreAdapter {
       docs.length
     );
 
-    await this.withClient(async (client) => {
+    const runInsertTx = async (client: PgClient) => {
       await this.ensureTable(client);
       await client.query("BEGIN");
       const batchSize = 50;
@@ -991,9 +1003,9 @@ export class PgVectorAdapter implements IVectorStoreAdapter {
         const params: any[] = [];
         for (let i = start; i < end; i++) {
           const doc = docs[i];
-          const tenantId = String(doc.metadata?.tenantId || this.config?.tenantId || "default");
-          const filename = String(doc.metadata?.filename || "unknown");
-          const ingestVersion = String(doc.metadata?.ingestVersion || "");
+          const tenantId = sanitizePgText(String(doc.metadata?.tenantId || this.config?.tenantId || "default"));
+          const filename = sanitizePgText(String(doc.metadata?.filename || "unknown"));
+          const ingestVersion = sanitizePgText(String(doc.metadata?.ingestVersion || ""));
           const vecLiteral = this.formatPgVector(vectors[i]);
           const offset = (i - start) * 7;
           placeholders.push(
@@ -1004,8 +1016,8 @@ export class PgVectorAdapter implements IVectorStoreAdapter {
             tenantId,
             filename,
             ingestVersion,
-            doc.pageContent,
-            JSON.stringify(doc.metadata || {}),
+            sanitizePgText(doc.pageContent),
+            sanitizePgJson(doc.metadata || {}),
             vecLiteral
           );
         }
@@ -1016,6 +1028,20 @@ export class PgVectorAdapter implements IVectorStoreAdapter {
         );
       }
       await client.query("COMMIT");
+    };
+
+    await this.withClient(async (client) => {
+      try {
+        await runInsertTx(client);
+      } catch (err: any) {
+        if (err?.code === "42P01") {
+          pgvectorEnsuredTables.delete(this.getTableCacheKey());
+          await client.query("ROLLBACK").catch(() => {});
+          await runInsertTx(client);
+          return;
+        }
+        throw err;
+      }
     });
   }
 

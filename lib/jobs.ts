@@ -140,7 +140,7 @@ async function acquireDistributedRedisLocks(
       const redisKey = `doclock:${key}`;
       let ok: string | null = null;
       while (Date.now() < deadline) {
-        ok = await client.set(redisKey, token, "PX", 30000, "NX");
+        ok = await client.set(redisKey, token, "PX", 60000, "NX");
         if (ok === "OK") break;
         await new Promise((r) => setTimeout(r, 100));
       }
@@ -149,9 +149,19 @@ async function acquireDistributedRedisLocks(
       }
       acquired.push(redisKey);
     }
+    const renewLua =
+      "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end";
+    const renewTimer = setInterval(() => {
+      for (const redisKey of acquired) {
+        client.eval(renewLua, 1, redisKey, token, "60000").catch(() => {});
+      }
+    }, 20000);
+    if (typeof renewTimer.unref === "function") renewTimer.unref();
+
     return async () => {
       const lua = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
       try {
+        clearInterval(renewTimer);
         for (let i = acquired.length - 1; i >= 0; i--) {
           await client.eval(lua, 1, acquired[i], token).catch(() => {});
         }
@@ -202,8 +212,9 @@ export async function withDocumentLocks<T>(
     });
   }
 
-  const releaseRedis = await acquireDistributedRedisLocks(lockKeys);
+  let releaseRedis: (() => Promise<void>) | null = null;
   try {
+    releaseRedis = await acquireDistributedRedisLocks(lockKeys);
     return await fn();
   } finally {
     if (releaseRedis) {

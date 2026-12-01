@@ -2642,3 +2642,36 @@ test("47. Loop Sweep 31: pgvector POSTGRES_URL isolation, bounded index names, e
   assert.ok(extractPos > 0 && fallbackPos > extractPos);
 });
 
+test("48. Loop Sweep 32: withDocumentLocks deadlock-free cleanup, pgvector NUL byte sanitization, and fail-fast adapter checks", async () => {
+  assert.equal(vectorStore.sanitizePgText("hello\u0000world\u0000!"), "helloworld!");
+  const cleanedJson = vectorStore.sanitizePgJson({ title: "doc\u0000name", ok: true });
+  assert.equal(cleanedJson.includes("\\u0000"), false);
+  assert.deepEqual(JSON.parse(cleanedJson), { title: "docname", ok: true });
+
+  await assert.rejects(
+    () =>
+      jobs.withDocumentLocks("t1", "pgvector:rag_chunks", ["doc.md"], async () => {
+        throw new Error("inner failure");
+      }),
+    /inner failure/
+  );
+  const nextResult = await jobs.withDocumentLocks("t1", "pgvector:rag_chunks", ["doc.md"], async () => "ok-after-throw");
+  assert.equal(nextResult, "ok-after-throw");
+
+  const jobsSrc = fs.readFileSync("lib/jobs.ts", "utf8");
+  const tryIdx = jobsSrc.indexOf("let releaseRedis:");
+  const acquireCallIdx = jobsSrc.indexOf("releaseRedis = await acquireDistributedRedisLocks", tryIdx);
+  const finallyIdx = jobsSrc.indexOf("finally {", acquireCallIdx);
+  assert.ok(tryIdx > 0 && acquireCallIdx > tryIdx && finallyIdx > acquireCallIdx);
+
+  const jobsRouteSrc = fs.readFileSync("app/api/jobs/route.ts", "utf8");
+  const jobsAdapterPos = jobsRouteSrc.indexOf("getVectorStoreAdapter({ ...config, tenantId })");
+  const jobsEnqueuePos = jobsRouteSrc.indexOf("enqueueIngestJob(");
+  assert.ok(jobsAdapterPos > 0 && jobsEnqueuePos > jobsAdapterPos);
+
+  const connRouteSrc = fs.readFileSync("app/api/connectors/route.ts", "utf8");
+  const connAdapterPos = connRouteSrc.indexOf("getVectorStoreAdapter({ ...config, tenantId })");
+  const connRunPos = connRouteSrc.indexOf("await runConnector(connector)");
+  assert.ok(connAdapterPos > 0 && connRunPos > connAdapterPos);
+});
+
