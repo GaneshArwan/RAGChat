@@ -2093,3 +2093,54 @@ test("loop sweep 26: explicit main keySource overrides stale custom key, headles
     await new Promise((resolve) => mockSrv.close(resolve));
   }
 });
+
+test("loop sweep 27: custom embedding and model baseUrl required and validated synchronously", async () => {
+  assert.throws(
+    () =>
+      embeddings.getEmbeddings({
+        provider: "openai",
+        apiKey: "sk-test",
+        modelId: "gpt-4o-mini",
+        embeddingProvider: "custom",
+      }),
+    /Custom embedding baseUrl is required/
+  );
+
+  const prevEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = "production";
+  try {
+    assert.throws(
+      () =>
+        embeddings.getEmbeddings({
+          provider: "openai",
+          apiKey: "sk-test",
+          modelId: "gpt-4o-mini",
+          embeddingProvider: "custom",
+          embeddingBaseUrl: "http://localhost:11434",
+        }),
+      /Blocked unsafe/
+    );
+
+    assert.throws(
+      () =>
+        models.getModelProvider({
+          provider: "custom",
+          modelId: "llama3",
+          baseUrl: "http://localhost:11434/v1",
+        }),
+      /Blocked unsafe/
+    );
+
+    const emb = embeddings.getEmbeddings({
+      provider: "openai",
+      apiKey: "sk-test",
+      modelId: "gpt-4o-mini",
+      embeddingProvider: "custom",
+      embeddingBaseUrl: "https://embed.example.com",
+    });
+    assert.equal(emb.baseUrl, "https://embed.example.com");
+  } finally {
+    if (prevEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevEnv;
+  }
+});

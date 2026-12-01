@@ -2,7 +2,7 @@ import { GoogleGenerativeAIEmbeddings } from "@langchain/google-genai";
 import { OpenAIEmbeddings } from "@langchain/openai";
 import { OllamaEmbeddings as LocalEmbeddings } from "@langchain/ollama";
 import { ChromaClient } from "chromadb";
-import { AppConfig } from "./config";
+import { AppConfig, validateSafeHttpUrl } from "./config";
 import { safeFetchBounded } from "./connectors/types";
 import { TaskType } from "@google/generative-ai";
 
@@ -35,7 +35,7 @@ export function getChromaClient(url: string) {
 export function getEmbeddings(config: AppConfig) {
   const provider = config.embeddingProvider || config.provider;
   const modelId = config.embeddingModelId;
-  const baseUrl = config.embeddingBaseUrl || config.baseUrl;
+  const baseUrl = config.embeddingBaseUrl?.trim() || config.baseUrl?.trim() || "";
 
   let apiKey = "";
   if (provider === "gemini" || provider === "openai") {
@@ -71,12 +71,20 @@ export function getEmbeddings(config: AppConfig) {
         apiKey: apiKey,
         modelName: modelId || "text-embedding-3-small",
       });
-    case "custom":
+    case "custom": {
+      if (!baseUrl) {
+        throw new Error("Custom embedding baseUrl is required");
+      }
+      if (!validateSafeHttpUrl(baseUrl)) {
+        throw new Error("Blocked unsafe or private custom embedding URL");
+      }
       return new LocalEmbeddings({
-        baseUrl: baseUrl || "http://localhost:11434",
+        baseUrl,
         model: modelId || "mxbai-embed-large",
+        maxRetries: 1,
         fetch: (url: any, init: any) => safeFetchBounded(String(url), init, 30000, 10 * 1024 * 1024),
       } as any);
+    }
     default:
       throw new Error(`Unsupported embedding provider: ${provider}`);
   }
