@@ -293,22 +293,38 @@ export async function fetchRedisDbConnector(input: ConnectorPayload): Promise<Co
 
     if (keys.length === 0) throw new Error(`No Redis keys matched pattern "${pattern}"`);
 
+    const MAX_REDIS_KEY_CHARS = 4_000;
+    const MAX_REDIS_TOTAL_CHARS = 250_000;
     const lines: string[] = [];
+    let totalChars = 0;
     for (const key of keys) {
       const type = await client.type(key);
+      let line = "";
       if (type === "string") {
-        const val = await client.get(key);
-        lines.push(`${key} (string): ${val}`);
+        const val = await client.getrange(key, 0, MAX_REDIS_KEY_CHARS - 1);
+        line = `${key} (string): ${val}`;
       } else if (type === "hash") {
-        const val = await client.hgetall(key);
-        lines.push(`${key} (hash): ${JSON.stringify(val)}`);
+        const [, pairs] = await client.hscan(key, "0", "COUNT", 20);
+        const obj: Record<string, string> = {};
+        for (let i = 0; i + 1 < pairs.length && i < 40; i += 2) {
+          const valStr = String(pairs[i + 1] ?? "");
+          obj[pairs[i]] = valStr.length > 500 ? valStr.slice(0, 500) + "..." : valStr;
+        }
+        line = `${key} (hash): ${JSON.stringify(obj).slice(0, MAX_REDIS_KEY_CHARS)}`;
       } else if (type === "list") {
-        const val = await client.lrange(key, 0, 20);
-        lines.push(`${key} (list): ${JSON.stringify(val)}`);
+        const val = await client.lrange(key, 0, 19);
+        line = `${key} (list): ${JSON.stringify(val).slice(0, MAX_REDIS_KEY_CHARS)}`;
       } else if (type === "set") {
-        const val = await client.smembers(key);
-        lines.push(`${key} (set): ${JSON.stringify(val.slice(0, 20))}`);
+        const [, members] = await client.sscan(key, "0", "COUNT", 20);
+        line = `${key} (set): ${JSON.stringify(members.slice(0, 20)).slice(0, MAX_REDIS_KEY_CHARS)}`;
       }
+      if (!line) continue;
+      if (totalChars + line.length + 1 > MAX_REDIS_TOTAL_CHARS) {
+        lines.push("... (truncated)");
+        break;
+      }
+      lines.push(line);
+      totalChars += line.length + 1;
     }
 
     return [{

@@ -128,7 +128,19 @@ export default function RAGChatPage() {
     // 4. Conditional Redis
     (!config.useRedis || (
       config.redisProvider && 
-      (config.redisProvider === "standard" ? config.redisHost : (config.redisUrl && config.redisToken))
+      (config.redisProvider === "standard"
+        ? (
+            config.redisHost &&
+            Number.isInteger(config.redisPort ?? 6379) &&
+            (config.redisPort ?? 6379) >= 1 &&
+            (config.redisPort ?? 6379) <= 65535 &&
+            Number.isInteger(config.redisDb ?? 0) &&
+            (config.redisDb ?? 0) >= 0 &&
+            (config.redisDb ?? 0) <= 15
+          )
+        : (config.redisUrl && config.redisToken)) &&
+      (config.redisRateLimitTtl ?? 60) >= 1 &&
+      (config.redisCacheTtl ?? 3600) >= 60
     ))
   );
   const hasApiKey = !!(config.provider === "custom" || config.apiKey);
@@ -960,7 +972,20 @@ export default function RAGChatPage() {
                       <input type="checkbox" aria-label="Distributed State Redis" className="sr-only peer" checked={!!config.useRedis} onChange={(e) => setConfig({
                         ...config,
                         useRedis: e.target.checked,
-                        ...(!e.target.checked ? { redisProvider: "" as any, redisUrl: "", redisToken: "", redisHost: "", redisPassword: "" } : {}),
+                        ...(!e.target.checked
+                          ? {
+                              redisProvider: "" as any,
+                              redisUrl: "",
+                              redisToken: "",
+                              redisHost: "",
+                              redisPassword: "",
+                              redisPort: 6379,
+                              redisDb: 0,
+                              redisTls: false,
+                              redisRateLimitTtl: 60,
+                              redisCacheTtl: 3600,
+                            }
+                          : {}),
                       })} />
                       <div className="w-10 h-5 bg-slate-200 rounded-full peer dark:bg-emerald-900/40 peer-focus-visible:ring-2 peer-focus-visible:ring-emerald-600 peer-focus-visible:ring-offset-2 peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-600 shadow-inner"></div>
                     </label>
@@ -970,7 +995,19 @@ export default function RAGChatPage() {
                     <div className="space-y-4">
                       <div className="space-y-1.5">
                         <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide px-1">Redis Provider</label>
-                        <select className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600", fieldErr(!config.redisProvider))} value={config.redisProvider || ""} onChange={(e) => setConfig({...config, redisProvider: e.target.value as any, redisUrl: "", redisToken: "", redisHost: "", redisPassword: ""})}>
+                        <select className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600", fieldErr(!config.redisProvider))} value={config.redisProvider || ""} onChange={(e) => setConfig({
+                          ...config,
+                          redisProvider: e.target.value as any,
+                          redisUrl: "",
+                          redisToken: "",
+                          redisHost: "",
+                          redisPassword: "",
+                          redisPort: 6379,
+                          redisDb: 0,
+                          redisTls: false,
+                          redisRateLimitTtl: 60,
+                          redisCacheTtl: 3600,
+                        })}>
                           <option value="" disabled hidden>Please Select Provider</option>
                           <option value="upstash">Upstash (REST)</option>
                           <option value="standard">Standard (TCP)</option>
@@ -990,11 +1027,11 @@ export default function RAGChatPage() {
                             <div className="flex gap-3">
                               <div className="flex-1 space-y-1.5">
                                 <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase px-1 tracking-wide">Port</label>
-                                <input type="number" className="w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 transition-colors" value={config.redisPort ?? 6379} onChange={(e) => { const v = parseInt(e.target.value, 10); setConfig({...config, redisPort: Number.isNaN(v) ? 6379 : v}); }} />
+                                <input type="number" min="1" max="65535" className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 transition-colors", fieldErr(!Number.isInteger(config.redisPort ?? 6379) || (config.redisPort ?? 6379) < 1 || (config.redisPort ?? 6379) > 65535))} value={config.redisPort ?? 6379} onChange={(e) => { const v = parseInt(e.target.value, 10); setConfig({...config, redisPort: Number.isNaN(v) ? 6379 : v}); }} onBlur={() => { const cur = config.redisPort ?? 6379; const clamped = Number.isNaN(cur) ? 6379 : Math.max(1, Math.min(65535, cur)); if (clamped !== cur) setConfig({...config, redisPort: clamped}); }} />
                               </div>
                               <div className="flex-1 space-y-1.5">
                                 <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase px-1 tracking-wide">DB Index</label>
-                                <input type="number" min="0" max="15" className="w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 transition-colors" value={config.redisDb ?? 0} onChange={(e) => { const v = parseInt(e.target.value, 10); setConfig({...config, redisDb: Number.isNaN(v) ? 0 : v}); }} />
+                                <input type="number" min="0" max="15" className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 transition-colors", fieldErr(!Number.isInteger(config.redisDb ?? 0) || (config.redisDb ?? 0) < 0 || (config.redisDb ?? 0) > 15))} value={config.redisDb ?? 0} onChange={(e) => { const v = parseInt(e.target.value, 10); setConfig({...config, redisDb: Number.isNaN(v) ? 0 : v}); }} onBlur={() => { const cur = config.redisDb ?? 0; const clamped = Number.isNaN(cur) ? 0 : Math.max(0, Math.min(15, cur)); if (clamped !== cur) setConfig({...config, redisDb: clamped}); }} />
                               </div>
                             </div>
                           )}
@@ -1022,11 +1059,11 @@ export default function RAGChatPage() {
                           <div className="flex gap-3 pt-1">
                             <div className="flex-1 space-y-1.5">
                               <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase px-1 tracking-wide">Limit TTL (s)</label>
-                              <input type="number" min="1" className="w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 transition-colors" value={config.redisRateLimitTtl ?? 60} onChange={(e) => { const v = parseInt(e.target.value, 10); setConfig({...config, redisRateLimitTtl: Number.isNaN(v) ? 60 : v}); }} />
+                              <input type="number" min="1" className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 transition-colors", fieldErr((config.redisRateLimitTtl ?? 60) < 1))} value={config.redisRateLimitTtl ?? 60} onChange={(e) => { const v = parseInt(e.target.value, 10); setConfig({...config, redisRateLimitTtl: Number.isNaN(v) ? 60 : v}); }} onBlur={() => { const cur = config.redisRateLimitTtl ?? 60; const clamped = Number.isNaN(cur) ? 60 : Math.max(1, cur); if (clamped !== cur) setConfig({...config, redisRateLimitTtl: clamped}); }} />
                             </div>
                             <div className="flex-1 space-y-1.5">
                               <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase px-1 tracking-wide">Cache TTL (s)</label>
-                              <input type="number" min="60" className="w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 transition-colors" value={config.redisCacheTtl ?? 3600} onChange={(e) => { const v = parseInt(e.target.value, 10); setConfig({...config, redisCacheTtl: Number.isNaN(v) ? 3600 : v}); }} />
+                              <input type="number" min="60" className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 transition-colors", fieldErr((config.redisCacheTtl ?? 3600) < 60))} value={config.redisCacheTtl ?? 3600} onChange={(e) => { const v = parseInt(e.target.value, 10); setConfig({...config, redisCacheTtl: Number.isNaN(v) ? 3600 : v}); }} onBlur={() => { const cur = config.redisCacheTtl ?? 3600; const clamped = Number.isNaN(cur) ? 3600 : Math.max(60, cur); if (clamped !== cur) setConfig({...config, redisCacheTtl: clamped}); }} />
                             </div>
                           </div>
                         </div>

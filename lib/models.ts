@@ -5,25 +5,32 @@ import { AppConfig } from "./config";
 import { safeFetchBounded } from "./connectors/types";
 
 export function getModelProvider(config: AppConfig) {
+  const apiKey = config.apiKey?.trim() || "";
   switch (config.provider) {
     case "gemini":
+      if (!apiKey) throw new Error("Gemini API key is required");
       return createGoogleGenerativeAI({
-        apiKey: config.apiKey,
+        apiKey,
       })(config.modelId);
     case "openai":
+      if (!apiKey) throw new Error("OpenAI API key is required");
       return createOpenAI({
-        apiKey: config.apiKey,
+        apiKey,
       })(config.modelId);
     case "anthropic":
+      if (!apiKey) throw new Error("Anthropic API key is required");
       return createAnthropic({
-        apiKey: config.apiKey,
+        apiKey,
       })(config.modelId);
-    case "custom":
+    case "custom": {
+      const baseURL = config.baseUrl?.trim() || "";
+      if (!baseURL) throw new Error("Custom model baseUrl is required");
       return createOpenAI({
-        apiKey: config.apiKey || "local",
-        baseURL: config.baseUrl,
+        apiKey: apiKey || "local",
+        baseURL,
         fetch: (url, init) => safeFetchBounded(String(url), init, 30000, 10 * 1024 * 1024),
       })(config.modelId);
+    }
     default:
       throw new Error(`Unsupported provider: ${config.provider}`);
   }

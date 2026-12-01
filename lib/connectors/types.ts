@@ -738,3 +738,84 @@ export function assertReadOnlySelect(sql: string, fallback?: string): string {
   }
   return raw;
 }
+
+export function isPgTimeoutError(err: any): boolean {
+  return /query read timeout|timeout expired/i.test(String(err?.message || ""));
+}
+
+export async function rollbackPgClientBounded(client: any, err: any, timeoutMs: number = 3000): Promise<boolean> {
+  if (isPgTimeoutError(err)) return true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      client.query("ROLLBACK").then(() => false).catch(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(true), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export async function closePgClientBounded(client: any, shouldDestroy: boolean, timeoutMs: number = 2000): Promise<void> {
+  const destroy = () => {
+    try {
+      client?.connection?.stream?.destroy?.();
+    } catch {
+      // Ignore stream teardown errors
+    }
+  };
+  if (shouldDestroy) {
+    destroy();
+    return;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.resolve(client.end()).catch(() => {}),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          destroy();
+          resolve();
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export function formatSqlRowsBounded(
+  rows: any[],
+  cols: string[],
+  maxCellChars: number = 2000,
+  maxDocChars: number = 250_000
+): string {
+  const lines: string[] = [];
+  let totalChars = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const parts = cols.map((c) => {
+      const v = r?.[c];
+      let serialized: string;
+      if (typeof v === "string") {
+        serialized = v.length > maxCellChars
+          ? JSON.stringify(v.slice(0, maxCellChars) + "...")
+          : JSON.stringify(v);
+      } else {
+        const raw = JSON.stringify(v) ?? "null";
+        serialized = raw.length > maxCellChars ? raw.slice(0, maxCellChars) + "..." : raw;
+      }
+      return `${c}=${serialized}`;
+    });
+    const line = `Row ${i + 1}: ${parts.join(" | ")}`;
+    if (totalChars + line.length + 1 > maxDocChars) {
+      lines.push("... (truncated)");
+      break;
+    }
+    lines.push(line);
+    totalChars += line.length + 1;
+  }
+  return lines.join("\n");
+}

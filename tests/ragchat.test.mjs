@@ -29,6 +29,7 @@ const cloud = require("../.tmp-test/lib/connectors/cloud.js");
 const nosqlSearch = require("../.tmp-test/lib/connectors/nosql-search.js");
 const work = require("../.tmp-test/lib/connectors/work.js");
 const sqlDatabases = require("../.tmp-test/lib/connectors/sql-databases.js");
+const models = require("../.tmp-test/lib/models.js");
 
 test("validation: filename safety and secret/password redaction", () => {
   assert.equal(validation.isSafeFilename("Quarterly Report (2026).pdf"), true);
@@ -1490,4 +1491,83 @@ test("loop sweep 18 hardening: cross-provider embedding/rerank key isolation, he
     await connectorTypes.closeSafeDispatcher();
     await new Promise((resolve) => srv.close(resolve));
   }
+});
+
+test("loop sweep 19: getModelProvider env-fallback prevention, bounded pg teardown, and bounded SQL row formatting", async () => {
+  const prevOpenAi = process.env.OPENAI_API_KEY;
+  const prevGoogle = process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+  const prevAnthropic = process.env.ANTHROPIC_API_KEY;
+  process.env.OPENAI_API_KEY = "sk-server-env-test";
+  process.env.GOOGLE_GENERATIVE_AI_API_KEY = "AIza-server-env-test";
+  process.env.ANTHROPIC_API_KEY = "sk-ant-server-env-test";
+  try {
+    assert.throws(
+      () => models.getModelProvider({ provider: "openai", modelId: "gpt-4o-mini" }),
+      /OpenAI API key is required/
+    );
+    assert.throws(
+      () => models.getModelProvider({ provider: "gemini", modelId: "gemini-2.5-flash" }),
+      /Gemini API key is required/
+    );
+    assert.throws(
+      () => models.getModelProvider({ provider: "anthropic", modelId: "claude-sonnet-4-5" }),
+      /Anthropic API key is required/
+    );
+    assert.throws(
+      () => models.getModelProvider({ provider: "custom", modelId: "llama3", apiKey: "custom-secret" }),
+      /Custom model baseUrl is required/
+    );
+  } finally {
+    if (prevOpenAi === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prevOpenAi;
+    if (prevGoogle === undefined) delete process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+    else process.env.GOOGLE_GENERATIVE_AI_API_KEY = prevGoogle;
+    if (prevAnthropic === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = prevAnthropic;
+  }
+
+  assert.equal(connectorTypes.isPgTimeoutError(new Error("Query read timeout")), true);
+  assert.equal(connectorTypes.isPgTimeoutError(new Error("syntax error")), false);
+
+  let rollbackCalled = 0;
+  const timeoutPgClient = {
+    async query() {
+      rollbackCalled++;
+    },
+  };
+  assert.equal(
+    await connectorTypes.rollbackPgClientBounded(timeoutPgClient, new Error("Query read timeout"), 50),
+    true
+  );
+  assert.equal(rollbackCalled, 0);
+
+  let destroyed = 0;
+  const hangingPgClient = {
+    connection: {
+      stream: {
+        destroy() {
+          destroyed++;
+        },
+      },
+    },
+    end() {
+      return new Promise(() => {});
+    },
+  };
+  await connectorTypes.closePgClientBounded(hangingPgClient, false, 30);
+  assert.equal(destroyed, 1);
+
+  const formatted = connectorTypes.formatSqlRowsBounded(
+    [
+      { id: 1, body: "a".repeat(200) },
+      { id: 2, body: "b".repeat(200) },
+      { id: 3, body: "c".repeat(200) },
+    ],
+    ["id", "body"],
+    50,
+    140
+  );
+  assert.match(formatted, /\.\.\./);
+  assert.match(formatted, /\.\.\. \(truncated\)/);
+  assert.ok(formatted.length < 250);
 });

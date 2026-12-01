@@ -7,7 +7,7 @@ import { ConfigSchema } from "@/lib/config";
 import { getModelProvider } from "@/lib/models";
 import { rateLimit } from "@/lib/rate-limit";
 import { getClientIp, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
-import { assertReadOnlySelect, buildMysqlClientConfig, buildPgClientConfig } from "@/lib/connectors/types";
+import { assertReadOnlySelect, buildMysqlClientConfig, buildPgClientConfig, closePgClientBounded, rollbackPgClientBounded } from "@/lib/connectors/types";
 import { checkBearerAuth, recordAuditEvent, redactObjectPii, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
 
@@ -34,8 +34,10 @@ async function introspectAndRunPostgres(
   const client = new PgClient(clientConfig);
   client.on("error", () => {});
   await client.connect();
+  let shouldDestroy = false;
   try {
     await client.query("BEGIN READ ONLY");
+    await client.query("SET LOCAL statement_timeout = '10000'");
     const schemaRes = await client.query(
       `SELECT table_schema, table_name, column_name, data_type
        FROM information_schema.columns
@@ -69,14 +71,10 @@ async function introspectAndRunPostgres(
       schemaTables: Array.from(byTable.keys()),
     };
   } catch (err) {
-    try {
-      await client.query("ROLLBACK");
-    } catch {
-      // Ignore rollback errors
-    }
+    shouldDestroy = await rollbackPgClientBounded(client, err);
     throw err;
   } finally {
-    await client.end().catch(() => {});
+    await closePgClientBounded(client, shouldDestroy);
   }
 }
 

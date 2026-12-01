@@ -1,5 +1,5 @@
 import { Client } from "pg";
-import { assertReadOnlySelect, buildPgClientConfig, ConnectorDocument, ConnectorPayload, sanitizeConnectorSourceName } from "./types";
+import { assertReadOnlySelect, buildPgClientConfig, closePgClientBounded, ConnectorDocument, ConnectorPayload, formatSqlRowsBounded, rollbackPgClientBounded, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchPostgresConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const connStr = input.connectionString?.trim() || process.env.POSTGRES_URL || "";
@@ -13,6 +13,7 @@ export async function fetchPostgresConnector(input: ConnectorPayload): Promise<C
   client.on("error", () => {});
 
   await client.connect();
+  let shouldDestroy = false;
   try {
     await client.query("BEGIN TRANSACTION READ ONLY");
     await client.query("SET LOCAL statement_timeout = '10000'");
@@ -23,10 +24,10 @@ export async function fetchPostgresConnector(input: ConnectorPayload): Promise<C
       const safeSql = assertReadOnlySelect(input.sqlQuery);
       const res = await client.query(`SELECT * FROM (\n${safeSql}\n) AS _rag_sub LIMIT $1`, [maxRows]);
       const cols = res.fields.map(f => f.name);
-      const rows = res.rows.map((r, i) => `Row ${i + 1}: ${cols.map(c => `${c}=${JSON.stringify(r[c])}`).join(" | ")}`);
+      const rowsText = formatSqlRowsBounded(res.rows, cols);
       docs.push({
         sourceName: sanitizeConnectorSourceName(`postgres_query_${parsed.pathname.replace("/", "") || "db"}.txt`),
-        content: `# PostgreSQL Query Result\nColumns: ${cols.join(", ")}\n\n${rows.join("\n")}`,
+        content: `# PostgreSQL Query Result\nColumns: ${cols.join(", ")}\n\n${rowsText}`,
         metadata: { source: `postgres://${parsed.host}${parsed.pathname}`, section: "SQL Query", page: 1 },
       });
     } else {
@@ -47,10 +48,10 @@ export async function fetchPostgresConnector(input: ConnectorPayload): Promise<C
         const safeIdent = `"${schema}"."${table}"`;
         const res = await client.query(`SELECT * FROM ${safeIdent} LIMIT $1`, [maxRows]);
         const cols = res.fields.map(f => f.name);
-        const rows = res.rows.map((r, i) => `Row ${i + 1}: ${cols.map(c => `${c}=${JSON.stringify(r[c])}`).join(" | ")}`);
+        const rowsText = formatSqlRowsBounded(res.rows, cols);
         docs.push({
           sourceName: sanitizeConnectorSourceName(`postgres_${schema}_${table}.txt`),
-          content: `# Table ${schema}.${table}\nColumns: ${cols.join(", ")}\n\n${rows.join("\n") || "(empty table)"}`,
+          content: `# Table ${schema}.${table}\nColumns: ${cols.join(", ")}\n\n${rowsText || "(empty table)"}`,
           metadata: { source: `postgres://${parsed.host}/${schema}.${table}`, section: `${schema}.${table}`, page: 1 },
         });
       }
@@ -60,9 +61,9 @@ export async function fetchPostgresConnector(input: ConnectorPayload): Promise<C
     if (docs.length === 0) throw new Error("No PostgreSQL tables or rows returned");
     return docs;
   } catch (err) {
-    await client.query("ROLLBACK").catch(() => {});
+    shouldDestroy = await rollbackPgClientBounded(client, err);
     throw err;
   } finally {
-    await client.end().catch(() => {});
+    await closePgClientBounded(client, shouldDestroy);
   }
 }

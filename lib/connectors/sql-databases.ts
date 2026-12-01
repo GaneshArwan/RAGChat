@@ -1,6 +1,6 @@
 import mysql from "mysql2/promise";
 import { canUseServerEnvCreds } from "../config";
-import { assertReadOnlySelect, buildMysqlClientConfig, ConnectorDocument, ConnectorPayload, drainResponse, normalizeCleanBaseUrl, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { assertReadOnlySelect, buildMysqlClientConfig, ConnectorDocument, ConnectorPayload, drainResponse, formatSqlRowsBounded, normalizeCleanBaseUrl, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchMysqlConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const connStr = input.connectionString?.trim() || process.env.MYSQL_URL || "";
@@ -27,10 +27,10 @@ export async function fetchMysqlConnector(input: ConnectorPayload): Promise<Conn
       });
       const list = Array.isArray(rows) ? rows : [];
       const cols = Array.isArray(fields) ? fields.map((f: any) => f.name) : Object.keys(list[0] || {});
-      const lines = list.map((r: any, i: number) => `Row ${i + 1}: ${cols.map(c => `${c}=${JSON.stringify(r[c])}`).join(" | ")}`);
+      const rowsText = formatSqlRowsBounded(list, cols);
       docs.push({
         sourceName: sanitizeConnectorSourceName(`mysql_query_${parsed.pathname.replace("/", "") || "db"}.txt`),
-        content: `# MySQL Query Result\nColumns: ${cols.join(", ")}\n\n${lines.join("\n") || "(0 rows)"}`,
+        content: `# MySQL Query Result\nColumns: ${cols.join(", ")}\n\n${rowsText || "(0 rows)"}`,
         metadata: { source: `mysql://${parsed.host}${parsed.pathname}`, section: "MySQL Query", page: 1 },
       });
     } else {
@@ -54,10 +54,10 @@ export async function fetchMysqlConnector(input: ConnectorPayload): Promise<Conn
         });
         const list = Array.isArray(rows) ? rows : [];
         const cols = Array.isArray(fields) ? fields.map((f: any) => f.name) : Object.keys(list[0] || {});
-        const lines = list.map((r: any, i: number) => `Row ${i + 1}: ${cols.map(c => `${c}=${JSON.stringify(r[c])}`).join(" | ")}`);
+        const rowsText = formatSqlRowsBounded(list, cols);
         docs.push({
           sourceName: sanitizeConnectorSourceName(`mysql_${tbl}.txt`),
-          content: `# MySQL Table ${tbl}\nColumns: ${cols.join(", ")}\n\n${lines.join("\n") || "(empty table)"}`,
+          content: `# MySQL Table ${tbl}\nColumns: ${cols.join(", ")}\n\n${rowsText || "(empty table)"}`,
           metadata: { source: `mysql://${parsed.host}/${dbName}/${tbl}`, section: tbl, page: 1 },
         });
       }

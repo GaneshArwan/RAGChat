@@ -3,7 +3,7 @@ import { AppConfig } from "./config";
 import { getModelProvider } from "./models";
 import { getVectorStoreAdapter } from "./vector-store";
 import { executeRetrievalPipeline, formatNumberedContext } from "./rag-pipeline";
-import { computeGroundedness } from "./security";
+import { computeGroundedness, redactPii } from "./security";
 
 export interface EvalCaseInput {
   question: string;
@@ -91,9 +91,10 @@ export async function evaluateRagCases(params: {
 
   for (const testCase of cases.slice(0, 10)) {
     const started = Date.now();
+    const effectiveQuestion = config.enablePiiRedaction ? redactPii(testCase.question).text : testCase.question;
     const retrieval = await executeRetrievalPipeline({
-      messages: [{ role: "user", content: testCase.question }],
-      rawQuery: testCase.question,
+      messages: [{ role: "user", content: effectiveQuestion }],
+      rawQuery: effectiveQuestion,
       adapter,
       filenames,
       tenantId,
@@ -108,7 +109,7 @@ export async function evaluateRagCases(params: {
       model,
       system:
         `Answer ONLY from numbered Context [1]..[N] below and cite inline with [1], [2].\n\nCONTEXT:\n${formatted}`,
-      prompt: testCase.question,
+      prompt: effectiveQuestion,
       abortSignal: AbortSignal.timeout(25000),
     });
 
@@ -124,7 +125,7 @@ export async function evaluateRagCases(params: {
     const passed = recallAtK >= 0.5 && grounded.score >= 40;
 
     results.push({
-      question: testCase.question,
+      question: effectiveQuestion,
       answer,
       recallAtK,
       mrr,

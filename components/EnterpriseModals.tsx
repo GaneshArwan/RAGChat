@@ -823,16 +823,42 @@ export function AuditApiModal({
 
   if (!isOpen) return null;
 
+  const curlProvider = config.provider || "openai";
+  const curlEmbProvider = config.embeddingProvider || (curlProvider === "anthropic" ? "openai" : curlProvider);
+  const curlConfig: Record<string, any> = {
+    provider: curlProvider,
+    modelId: config.modelId || "gpt-4o-mini",
+    ...(curlProvider === "custom"
+      ? {
+          baseUrl: config.baseUrl || "https://your-llm-endpoint/v1",
+          ...(config.apiKey ? { apiKey: "YOUR_KEY" } : {}),
+        }
+      : { apiKey: "YOUR_KEY" }),
+    embeddingProvider: curlEmbProvider,
+    embeddingModelId: config.embeddingModelId || (curlEmbProvider === "gemini" ? "text-embedding-004" : "text-embedding-3-small"),
+    ...(curlEmbProvider === "custom"
+      ? {
+          embeddingBaseUrl: config.embeddingBaseUrl || config.baseUrl || "https://your-embedding-endpoint/v1",
+          ...(config.embeddingApiKey ? { embeddingKeySource: "custom", embeddingApiKey: "YOUR_EMBEDDING_KEY" } : {}),
+        }
+      : curlEmbProvider !== curlProvider || config.embeddingKeySource === "custom"
+      ? { embeddingKeySource: "custom", embeddingApiKey: "YOUR_EMBEDDING_KEY" }
+      : { embeddingKeySource: "main" }),
+    ...(config.vectorStoreProvider && config.vectorStoreProvider !== "chroma"
+      ? {
+          vectorStoreProvider: config.vectorStoreProvider,
+          ...(config.vectorStoreUrl ? { vectorStoreUrl: config.vectorStoreUrl } : {}),
+          ...(config.vectorStoreIndex ? { vectorStoreIndex: config.vectorStoreIndex } : {}),
+          ...(config.vectorStoreApiKey ? { vectorStoreApiKey: "YOUR_VECTOR_STORE_KEY" } : {}),
+        }
+      : {}),
+    useAgenticRag: !!config.useAgenticRag,
+    tenantId: config.tenantId || "default",
+    userRoles: config.userRoles || ["member"],
+  };
   const curlPayload = JSON.stringify({
     query: "Summarize Q3 policy",
-    config: {
-      provider: config.provider || "openai",
-      modelId: config.modelId || "gpt-4o-mini",
-      apiKey: "YOUR_KEY",
-      useAgenticRag: !!config.useAgenticRag,
-      tenantId: config.tenantId || "default",
-      userRoles: config.userRoles || ["member"],
-    },
+    config: curlConfig,
   }).replace(/'/g, "'\\''");
   const queryCurl = `curl -X POST http://localhost:3000/api/v1/query \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: Bearer $RAGCHAT_API_KEY" \\\n  -d '${curlPayload}'`;
 
