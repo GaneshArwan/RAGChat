@@ -8,8 +8,8 @@ import { getClientIp, isSafeFilename, PayloadTooLargeError, readRequestTextBound
 import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
 import { getEmbeddings } from "@/lib/embeddings";
-import { indexGraphFromDocs } from "@/lib/graph-rag";
-import { buildGroupDeltaContent, checkDeltaHash, commitContentHashes, computeStoreKey, enqueueIngestJob, prepareStaleCleanup, withDocumentLocks } from "@/lib/jobs";
+import { indexGraphFromDocs, deleteGraphByDoc } from "@/lib/graph-rag";
+import { buildGroupDeltaContent, checkDeltaHash, cleanupStaleVersions, clearContentHash, commitContentHashes, computeStoreKey, enqueueIngestJob, withDocumentLocks } from "@/lib/jobs";
 import { getProtectedFilenames, recordAuditEvent } from "@/lib/security";
 import { sanitizeConnectorSourceName } from "@/lib/connectors/types";
 
@@ -128,6 +128,46 @@ function extractWebhookDocs(
   return docs;
 }
 
+function extractWebhookDeletions(
+  provider: string,
+  payload: Record<string, any>
+): string[] {
+  const deletions = new Set<string>();
+  if (Array.isArray(payload.deletedFilenames)) {
+    for (const f of payload.deletedFilenames.slice(0, 50)) {
+      if (typeof f === "string" && isSafeFilename(f)) {
+        deletions.add(f);
+      }
+    }
+  }
+  if (
+    (payload.action === "deleted" || payload.event === "deleted") &&
+    typeof payload.filename === "string" &&
+    isSafeFilename(payload.filename)
+  ) {
+    deletions.add(payload.filename);
+  }
+  if (provider === "github" && payload.repository?.full_name) {
+    const repo = String(payload.repository.full_name);
+    const commits = Array.isArray(payload.commits) ? payload.commits : [];
+    for (const c of commits.slice(0, 20)) {
+      for (const removedPath of Array.isArray(c?.removed) ? c.removed : []) {
+        if (typeof removedPath === "string" && removedPath.trim()) {
+          deletions.add(sanitizeConnectorSourceName(`github_${repo}_${removedPath}`));
+          if (deletions.size >= 50) break;
+        }
+      }
+      if (deletions.size >= 50) break;
+    }
+  }
+  if (provider === "jira" && payload.webhookEvent === "jira:issue_deleted" && payload.issue?.key) {
+    const key = sanitizeConnectorSourceName(String(payload.issue.key));
+    deletions.add(sanitizeConnectorSourceName(`webhook-jira-${key}.md`));
+    deletions.add(sanitizeConnectorSourceName(`jira_${key}.md`));
+  }
+  return Array.from(deletions);
+}
+
 export async function POST(
   req: Request,
   context: { params: Promise<{ provider: string }> }
@@ -218,7 +258,8 @@ export async function POST(
     }
 
     const docsToSync = extractWebhookDocs(provider, payload);
-    if (docsToSync.length === 0) {
+    const docsToDelete = extractWebhookDeletions(provider, payload);
+    if (docsToSync.length === 0 && docsToDelete.length === 0) {
       return NextResponse.json({ accepted: true, queued: false, message: "No indexable webhook content" });
     }
 
@@ -260,8 +301,21 @@ export async function POST(
       }
 
       const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
-      await withDocumentLocks(tenantId, storeKey, Array.from(groupedWebhookDocs.keys()), async () => {
+      const deletedFiles: string[] = [];
+      const lockTargets = Array.from(new Set([...groupedWebhookDocs.keys(), ...docsToDelete]));
+      await withDocumentLocks(tenantId, storeKey, lockTargets, async () => {
+        const ingestVersion = crypto.randomUUID();
         const lockedProtected = await getProtectedFilenames(adapter, tenantId, roles);
+        for (const delFile of docsToDelete) {
+          if (lockedProtected.has(delFile)) {
+            skippedProtected.push(delFile);
+            continue;
+          }
+          await adapter.deleteByFilename(delFile, tenantId);
+          clearContentHash(tenantId, delFile, storeKey);
+          deleteGraphByDoc(delFile, tenantId, storeKey);
+          deletedFiles.push(delFile);
+        }
         for (const [filename, groupDocs] of groupedWebhookDocs.entries()) {
           if (lockedProtected.has(filename)) {
             skippedProtected.push(filename);
@@ -280,7 +334,7 @@ export async function POST(
           const { chunks, redactions } = await chunkDocumentsWithContext(
             groupDocs,
             filename,
-            { tenantId, allowedRoles: roles, enablePiiRedaction: !!config.enablePiiRedaction, sourceType: `webhook:${provider}` }
+            { tenantId, allowedRoles: roles, enablePiiRedaction: !!config.enablePiiRedaction, sourceType: `webhook:${provider}`, ingestVersion }
           );
           totalRedactions += redactions;
           if (chunks.length > 0) {
@@ -295,10 +349,8 @@ export async function POST(
 
         if (allChunks.length > 0) {
           getEmbeddings(config);
-          for (const p of pendingHashes) {
-            await prepareStaleCleanup(tenantId, p.filename, adapter, p.storeKey, p.hadExisting);
-          }
           await adapter.indexDocuments(allChunks);
+          await cleanupStaleVersions(tenantId, pendingHashes, adapter, ingestVersion);
           indexGraphFromDocs(allChunks, tenantId, storeKey);
           commitContentHashes(tenantId, pendingHashes);
         }
@@ -310,7 +362,7 @@ export async function POST(
         roles,
         actorIp: ip,
         vectorStore: adapter.provider,
-        details: { webhookProvider: provider, files: indexedFiles.length, unchanged: skippedUnchanged.length, skippedProtected: skippedProtected.length, chunks: allChunks.length, redactions: totalRedactions },
+        details: { webhookProvider: provider, files: indexedFiles.length, deleted: deletedFiles.length, unchanged: skippedUnchanged.length, skippedProtected: skippedProtected.length, chunks: allChunks.length, redactions: totalRedactions },
         status: "success",
       });
 

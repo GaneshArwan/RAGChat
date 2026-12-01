@@ -847,9 +847,17 @@ export function AuditApiModal({
     ...(config.vectorStoreProvider && config.vectorStoreProvider !== "chroma"
       ? {
           vectorStoreProvider: config.vectorStoreProvider,
-          ...(config.vectorStoreUrl ? { vectorStoreUrl: config.vectorStoreUrl } : {}),
+          ...(config.vectorStoreUrl
+            ? {
+                vectorStoreUrl: config.vectorStoreProvider === "pgvector"
+                  ? config.vectorStoreUrl.replace(/:([^:@/\s]+)@/, ":YOUR_PASSWORD@")
+                  : config.vectorStoreUrl,
+              }
+            : {}),
           ...(config.vectorStoreIndex ? { vectorStoreIndex: config.vectorStoreIndex } : {}),
-          ...(config.vectorStoreApiKey ? { vectorStoreApiKey: "YOUR_VECTOR_STORE_KEY" } : {}),
+          ...(config.vectorStoreApiKey && config.vectorStoreProvider !== "pgvector"
+            ? { vectorStoreApiKey: "YOUR_VECTOR_STORE_KEY" }
+            : {}),
         }
       : {}),
     useAgenticRag: !!config.useAgenticRag,

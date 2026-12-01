@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import fs from "node:fs";
 import path from "node:path";
+import Redis from "ioredis";
 import { IVectorStoreAdapter } from "./vector-store";
 import { deleteGraphByDoc } from "./graph-rag";
 import { sanitizeLog } from "./validation";
@@ -105,6 +106,62 @@ const gDocLocks = globalThis as unknown as {
 const documentLockChains: Map<string, Promise<void>> =
   gDocLocks.__ragchatDocLocks || (gDocLocks.__ragchatDocLocks = new Map());
 
+async function acquireDistributedRedisLocks(
+  keys: string[]
+): Promise<(() => Promise<void>) | null> {
+  const redisUrl = process.env.REDIS_URL?.trim();
+  if (!redisUrl || keys.length === 0) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(redisUrl);
+    if (!["redis:", "rediss:"].includes(parsed.protocol)) return null;
+  } catch {
+    return null;
+  }
+  const client = new Redis(redisUrl, {
+    maxRetriesPerRequest: 1,
+    connectTimeout: 2000,
+    commandTimeout: 3000,
+    retryStrategy: () => null,
+  });
+  client.on("error", () => {});
+  const token = crypto.randomUUID();
+  const acquired: string[] = [];
+  const deadline = Date.now() + 5000;
+  try {
+    for (const key of keys) {
+      const redisKey = `doclock:${key}`;
+      let ok: string | null = null;
+      while (Date.now() < deadline) {
+        ok = await client.set(redisKey, token, "PX", 30000, "NX");
+        if (ok === "OK") break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      if (ok !== "OK") {
+        throw new Error("Distributed lock timeout");
+      }
+      acquired.push(redisKey);
+    }
+    return async () => {
+      const lua = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+      try {
+        for (let i = acquired.length - 1; i >= 0; i--) {
+          await client.eval(lua, 1, acquired[i], token).catch(() => {});
+        }
+      } finally {
+        client.disconnect();
+      }
+    };
+  } catch {
+    const lua = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+    for (let i = acquired.length - 1; i >= 0; i--) {
+      await client.eval(lua, 1, acquired[i], token).catch(() => {});
+    }
+    client.disconnect();
+    return null;
+  }
+}
+
 export async function withDocumentLocks<T>(
   tenantId: string,
   storeKey: string,
@@ -114,9 +171,11 @@ export async function withDocumentLocks<T>(
   const sortedNames = Array.from(new Set(filenames)).sort();
   if (sortedNames.length === 0) return fn();
 
+  const lockKeys: string[] = [];
   const releases: Array<() => void> = [];
   for (const name of sortedNames) {
     const lockKey = `${tenantId}::${storeKey}::${name}`;
+    lockKeys.push(lockKey);
     const prev = documentLockChains.get(lockKey) || Promise.resolve();
     let release!: () => void;
     const next = new Promise<void>((resolve) => {
@@ -133,9 +192,13 @@ export async function withDocumentLocks<T>(
     });
   }
 
+  const releaseRedis = await acquireDistributedRedisLocks(lockKeys);
   try {
     return await fn();
   } finally {
+    if (releaseRedis) {
+      await releaseRedis().catch(() => {});
+    }
     for (let i = releases.length - 1; i >= 0; i--) {
       releases[i]();
     }
@@ -151,7 +214,11 @@ function normalizeStoreUrlForKey(rawUrl?: string): string {
   if (!trimmed) return "";
   try {
     const parsed = new URL(trimmed);
-    return `${parsed.origin.toLowerCase()}${parsed.pathname.replace(/\/+$/, "")}`;
+    const proto = parsed.protocol.toLowerCase();
+    const base = proto === "http:" || proto === "https:"
+      ? parsed.origin.toLowerCase()
+      : `${proto}//${parsed.host.toLowerCase()}`;
+    return `${base}${parsed.pathname.replace(/\/+$/, "")}`;
   } catch {
     return trimmed.replace(/\/+$/, "").toLowerCase();
   }
@@ -184,6 +251,16 @@ export function computeStoreKey(
       : "";
     return `pinecone:default${urlSuffix}`;
   }
+  if (prov === "pgvector") {
+    const idx = storeIndex?.trim() || "rag_chunks";
+    const effUrl = normalizeStoreUrlForKey(
+      storeUrl?.trim() || process.env.PGVECTOR_URL || process.env.POSTGRES_URL
+    );
+    const urlSuffix = effUrl
+      ? `:${crypto.createHash("sha256").update(effUrl, "utf8").digest("hex").slice(0, 12)}`
+      : "";
+    return `pgvector:${idx}${urlSuffix}`;
+  }
   const effUrl = normalizeStoreUrlForKey(storeUrl);
   const urlSuffix = effUrl
     ? `:${crypto.createHash("sha256").update(effUrl, "utf8").digest("hex").slice(0, 12)}`
@@ -213,6 +290,17 @@ export function checkDeltaHash(
     return { changed: false, hash, storeKey, hadExisting: true };
   }
   return { changed: true, hash, storeKey, hadExisting: existing !== undefined };
+}
+
+export async function cleanupStaleVersions(
+  tenantId: string,
+  entries: Array<{ filename: string }>,
+  adapter: IVectorStoreAdapter,
+  ingestVersion: string
+): Promise<void> {
+  for (const entry of entries) {
+    await adapter.deleteByFilename(entry.filename, tenantId, ingestVersion).catch(() => {});
+  }
 }
 
 export async function prepareStaleCleanup(

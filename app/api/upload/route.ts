@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import crypto from "node:crypto";
 import { z } from "zod";
 import { generateText } from "ai";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
@@ -14,7 +15,7 @@ import { getEmbeddings } from "@/lib/embeddings";
 import { clampWriteRoles, getProtectedFilenames, normalizeRoles, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { getModelProvider } from "@/lib/models";
 import { resolveAuthContext } from "@/lib/auth";
-import { buildGroupDeltaContent, checkDeltaHash, commitContentHashes, computeStoreKey, prepareStaleCleanup, withDocumentLocks } from "@/lib/jobs";
+import { buildGroupDeltaContent, checkDeltaHash, cleanupStaleVersions, commitContentHashes, computeStoreKey, withDocumentLocks } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp"]);
@@ -192,6 +193,7 @@ export async function POST(req: Request) {
 
     const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
     const lockResult = await withDocumentLocks(tenantId, storeKey, Array.from(groupedUploads.keys()), async () => {
+      const ingestVersion = crypto.randomUUID();
       const lockedProtected = await getProtectedFilenames(adapter, tenantId, auth.roles);
       for (const [filename, group] of groupedUploads.entries()) {
         if (lockedProtected.has(filename)) {
@@ -215,6 +217,7 @@ export async function POST(req: Request) {
           allowedRoles,
           enablePiiRedaction: !!config.enablePiiRedaction,
           sourceType: group.sourceType,
+          ingestVersion,
         });
         totalRedactions += redactions;
         if (chunks.length > 0) {
@@ -235,10 +238,8 @@ export async function POST(req: Request) {
 
       if (allDocs.length > 0) {
         getEmbeddings(config);
-        for (const p of pendingHashes) {
-          await prepareStaleCleanup(tenantId, p.filename, adapter, p.storeKey, p.hadExisting);
-        }
         await adapter.indexDocuments(allDocs);
+        await cleanupStaleVersions(tenantId, pendingHashes, adapter, ingestVersion);
         indexGraphFromDocs(allDocs, tenantId, storeKey);
         commitContentHashes(tenantId, pendingHashes);
       }

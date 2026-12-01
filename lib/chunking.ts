@@ -15,6 +15,7 @@ export interface ChunkingOptions {
   allowedRoles?: string[] | string;
   enablePiiRedaction?: boolean;
   sourceType?: string;
+  ingestVersion?: string;
 }
 
 function extractSectionHeading(text: string): string | undefined {
@@ -98,6 +99,7 @@ export async function chunkDocumentsWithContext(
         metadata: {
           ...chunk.metadata,
           ...(section ? { section } : {}),
+          ...(options.ingestVersion ? { ingestVersion: options.ingestVersion } : {}),
           chunkIndex,
           tenantId,
           allowedRoles,

@@ -177,6 +177,37 @@ export function validateSafeHttpUrl(url: string, rejectQueryOrCreds: boolean = f
   }
 }
 
+const FORBIDDEN_PG_PARAMS = new Set([
+  "host",
+  "hostaddr",
+  "socketpath",
+  "path",
+  "sslkey",
+  "sslcert",
+  "sslrootcert",
+  "sslpassword",
+  "passfile",
+  "service",
+  "servicefile",
+]);
+
+export function validateSafePgUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (!["postgres:", "postgresql:"].includes(parsed.protocol)) return false;
+    for (const key of parsed.searchParams.keys()) {
+      if (FORBIDDEN_PG_PARAMS.has(key.toLowerCase())) return false;
+    }
+    return isSafeHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function isValidPgIdentifier(name: string): boolean {
+  return /^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/.test(name);
+}
+
 export const ProviderSchema = z.enum(["gemini", "openai", "anthropic", "custom", "cohere", "voyage", "default"]);
 
 const InferenceProviderSchema = z.enum(["gemini", "openai", "anthropic", "custom"]);
@@ -221,7 +252,7 @@ export const ConfigSchema = z.object({
   topK: z.number().int().min(1).max(20).default(5),
 
   // Enterprise Vector Store Adapter
-  vectorStoreProvider: z.enum(["chroma", "qdrant", "pinecone"]).optional(),
+  vectorStoreProvider: z.enum(["chroma", "qdrant", "pinecone", "pgvector"]).optional(),
   vectorStoreUrl: z.string().optional(),
   vectorStoreApiKey: z.string().optional(),
   vectorStoreIndex: z.string().max(128).optional(),
@@ -252,10 +283,19 @@ export const ConfigSchema = z.object({
   if (data.baseUrl && !validateSafeHttpUrl(data.baseUrl)) return false;
   if (data.embeddingBaseUrl && !validateSafeHttpUrl(data.embeddingBaseUrl)) return false;
   if (data.rerankBaseUrl && !validateSafeHttpUrl(data.rerankBaseUrl)) return false;
-  if (data.vectorStoreUrl && !validateSafeHttpUrl(data.vectorStoreUrl, true)) return false;
+  if (data.vectorStoreUrl) {
+    if (data.vectorStoreProvider === "pgvector") {
+      if (!validateSafePgUrl(data.vectorStoreUrl)) return false;
+    } else if (!validateSafeHttpUrl(data.vectorStoreUrl, true)) {
+      return false;
+    }
+  }
   if (data.vectorStoreProvider === "qdrant" && data.vectorStoreIndex) {
     const idx = data.vectorStoreIndex.trim();
     if (!idx || idx === "." || idx === ".." || /[\r\n\0]/.test(idx)) return false;
+  }
+  if (data.vectorStoreProvider === "pgvector" && data.vectorStoreIndex) {
+    if (!isValidPgIdentifier(data.vectorStoreIndex.trim())) return false;
   }
   if (data.redisUrl && !validateSafeUrl(data.redisUrl)) return false;
   if (data.redisHost && !isSafeHost(data.redisHost)) return false;

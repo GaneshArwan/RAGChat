@@ -1,16 +1,17 @@
 import crypto from "crypto";
+import { Client as PgClient } from "pg";
 import { Document } from "@langchain/core/documents";
 import { Chroma } from "@langchain/community/vectorstores/chroma";
 import { ChromaClient } from "chromadb";
 import { Embeddings } from "@langchain/core/embeddings";
-import { AppConfig, canUseServerEnvCreds, validateSafeUrl } from "./config";
+import { AppConfig, canUseServerEnvCreds, isValidPgIdentifier, validateSafePgUrl, validateSafeUrl } from "./config";
 import { getEmbeddings, getChromaClient, getChromaUrl } from "./embeddings";
 import { hasDocumentAccess } from "./security";
 import { sanitizeLog } from "./validation";
-import { encodePathSegment, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch } from "./connectors/types";
+import { buildPgClientConfig, closePgClientBounded, encodePathSegment, normalizeCleanBaseUrl, readResponseJsonBounded, rollbackPgClientBounded, safeFetch } from "./connectors/types";
 
 export interface IVectorStoreAdapter {
-  provider: "chroma" | "qdrant" | "pinecone";
+  provider: "chroma" | "qdrant" | "pinecone" | "pgvector";
   indexDocuments(docs: Document[]): Promise<void>;
   similaritySearchWithScore(
     query: string,
@@ -26,7 +27,7 @@ export interface IVectorStoreAdapter {
     limit?: number
   ): Promise<Document[]>;
   listDocuments(tenantId: string, userRoles: string[]): Promise<string[]>;
-  deleteByFilename(filename: string, tenantId: string): Promise<void>;
+  deleteByFilename(filename: string, tenantId: string, excludeVersion?: string): Promise<void>;
   healthCheck(): Promise<boolean>;
 }
 
@@ -184,7 +185,7 @@ class ChromaAdapter implements IVectorStoreAdapter {
     return Array.from(filenames);
   }
 
-  async deleteByFilename(filename: string, tenantId: string): Promise<void> {
+  async deleteByFilename(filename: string, tenantId: string, excludeVersion?: string): Promise<void> {
     const url = getChromaUrl();
     const client = getChromaClient(url);
     let collection;
@@ -208,7 +209,7 @@ class ChromaAdapter implements IVectorStoreAdapter {
     for (let i = 0; i < ids.length; i++) {
       const meta: any = metadatas[i] || {};
       const docTenant = String(meta?.tenantId || "default");
-      if (docTenant === tenantId) {
+      if (docTenant === tenantId && (!excludeVersion || String(meta?.ingestVersion || "") !== excludeVersion)) {
         matchingIds.push(ids[i]);
       }
     }
@@ -240,6 +241,8 @@ function assertValidEmbeddingVectors(vectors: unknown, expectedCount: number): n
   }
   return vectors as number[][];
 }
+
+const qdrantIndexedCollections = new Set<string>();
 
 export class QdrantAdapter implements IVectorStoreAdapter {
   provider: "qdrant" = "qdrant";
@@ -289,10 +292,34 @@ export class QdrantAdapter implements IVectorStoreAdapter {
     });
   }
 
+  private async ensurePayloadIndexes() {
+    const cacheKey = `${this.url}::${this.collection}`;
+    if (qdrantIndexedCollections.has(cacheKey)) return;
+    for (const fieldName of ["tenantId", "filename", "ingestVersion"]) {
+      try {
+        const idxRes = await this.fetchQdrant(
+          `/collections/${this.encodedCollection}/index`,
+          {
+            method: "PUT",
+            body: JSON.stringify({ field_name: fieldName, field_schema: "keyword" }),
+          },
+          5000
+        );
+        await idxRes.body?.cancel().catch(() => {});
+      } catch {
+        // Best-effort payload index creation
+      }
+    }
+    qdrantIndexedCollections.add(cacheKey);
+  }
+
   private async ensureCollection(vectorSize: number) {
     const check = await this.fetchQdrant(`/collections/${this.encodedCollection}`, undefined, 10000);
     await check.body?.cancel().catch(() => {});
-    if (check.ok) return;
+    if (check.ok) {
+      await this.ensurePayloadIndexes();
+      return;
+    }
     if (check.status !== 404) {
       throw new Error(`Qdrant collection check failed (${check.status})`);
     }
@@ -308,6 +335,7 @@ export class QdrantAdapter implements IVectorStoreAdapter {
     if (!createRes.ok && createRes.status !== 409) {
       throw new Error(`Failed to create Qdrant collection (${createRes.status})`);
     }
+    await this.ensurePayloadIndexes();
   }
 
   async indexDocuments(docs: Document[]): Promise<void> {
@@ -475,19 +503,21 @@ export class QdrantAdapter implements IVectorStoreAdapter {
     return Array.from(filenames);
   }
 
-  async deleteByFilename(filename: string, tenantId: string): Promise<void> {
+  async deleteByFilename(filename: string, tenantId: string, excludeVersion?: string): Promise<void> {
+    const filter: Record<string, any> = {
+      must: [
+        { key: "tenantId", match: { value: tenantId } },
+        { key: "filename", match: { value: filename } },
+      ],
+    };
+    if (excludeVersion) {
+      filter.must_not = [{ key: "ingestVersion", match: { value: excludeVersion } }];
+    }
     const res = await this.fetchQdrant(
       `/collections/${this.encodedCollection}/points/delete?wait=true`,
       {
         method: "POST",
-        body: JSON.stringify({
-          filter: {
-            must: [
-              { key: "tenantId", match: { value: tenantId } },
-              { key: "filename", match: { value: filename } },
-            ],
-          },
-        }),
+        body: JSON.stringify({ filter }),
       },
       15000
     );
@@ -755,20 +785,23 @@ export class PineconeAdapter implements IVectorStoreAdapter {
     return Array.from(filenames);
   }
 
-  async deleteByFilename(filename: string, tenantId: string): Promise<void> {
+  async deleteByFilename(filename: string, tenantId: string, excludeVersion?: string): Promise<void> {
     let ids: string[];
     try {
       ids = await this.listAllVectorIds(tenantId, 50000);
     } catch (err: any) {
       if (err?.status === 400 || err?.status === 404) {
         // Fallback for Pod-based Pinecone indexes that do not support /vectors/list
+        const filter = excludeVersion
+          ? { $and: [{ filename: { $eq: filename } }, { ingestVersion: { $ne: excludeVersion } }] }
+          : { filename: { $eq: filename } };
         const filterRes = await this.fetchPinecone(
           `/vectors/delete`,
           {
             method: "POST",
             body: JSON.stringify({
               namespace: tenantId,
-              filter: { filename: { $eq: filename } },
+              filter,
             }),
           },
           15000
@@ -785,7 +818,10 @@ export class PineconeAdapter implements IVectorStoreAdapter {
     const matchingIds: string[] = [];
     await this.forEachFetchedVectorBatch(tenantId, ids, (vectors) => {
       for (const [id, vec] of Object.entries<any>(vectors)) {
-        if (vec?.metadata?.filename === filename) {
+        if (
+          vec?.metadata?.filename === filename &&
+          (!excludeVersion || String(vec?.metadata?.ingestVersion || "") !== excludeVersion)
+        ) {
           matchingIds.push(id);
         }
       }
@@ -824,10 +860,253 @@ export class PineconeAdapter implements IVectorStoreAdapter {
   }
 }
 
-export function resolveDefaultVectorStoreProvider(): "chroma" | "qdrant" | "pinecone" {
+export class PgVectorAdapter implements IVectorStoreAdapter {
+  provider: "pgvector" = "pgvector";
+  private config?: AppConfig;
+  private connStr: string;
+  private isClientUrl: boolean;
+  private table: string;
+
+  constructor(config?: AppConfig) {
+    this.config = config;
+    const clientUrl = config?.vectorStoreUrl?.trim();
+    const envUrl = process.env.PGVECTOR_URL?.trim() || process.env.POSTGRES_URL?.trim() || "";
+    if (clientUrl && !validateSafePgUrl(clientUrl)) {
+      throw new Error("Blocked unsafe pgvector URL");
+    }
+    this.isClientUrl = Boolean(clientUrl);
+    const rawUrl = clientUrl || envUrl;
+    if (!rawUrl) {
+      throw new Error("Valid PostgreSQL pgvector URL is required");
+    }
+    this.connStr = rawUrl;
+    const table = config?.vectorStoreIndex?.trim() || "rag_chunks";
+    if (!isValidPgIdentifier(table)) {
+      throw new Error("Invalid pgvector table name");
+    }
+    this.table = table;
+  }
+
+  private formatPgVector(vec: number[]): string {
+    for (const v of vec) {
+      if (!Number.isFinite(v)) {
+        throw new Error("Embedding provider returned non-finite vector component");
+      }
+    }
+    return `[${vec.join(",")}]`;
+  }
+
+  private async withClient<T>(fn: (client: PgClient) => Promise<T>): Promise<T> {
+    const clientConfig = await buildPgClientConfig(this.connStr, this.isClientUrl);
+    const client = new PgClient(clientConfig);
+    client.on("error", () => {});
+    await client.connect();
+    let shouldDestroy = false;
+    try {
+      await client.query("SET statement_timeout = '15000'");
+      return await fn(client);
+    } catch (err) {
+      shouldDestroy = await rollbackPgClientBounded(client, err);
+      throw err;
+    } finally {
+      await closePgClientBounded(client, shouldDestroy);
+    }
+  }
+
+  private async ensureTable(client: PgClient): Promise<void> {
+    await client.query("CREATE EXTENSION IF NOT EXISTS vector");
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS "${this.table}" (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        filename TEXT NOT NULL,
+        ingest_version TEXT NOT NULL DEFAULT '',
+        content TEXT NOT NULL,
+        metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+        embedding vector NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await client.query(
+      `CREATE INDEX IF NOT EXISTS "idx_${this.table}_tenant_file" ON "${this.table}" (tenant_id, filename)`
+    );
+    await client.query(
+      `CREATE INDEX IF NOT EXISTS "idx_${this.table}_tenant_ver" ON "${this.table}" (tenant_id, filename, ingest_version)`
+    );
+  }
+
+  async indexDocuments(docs: Document[]): Promise<void> {
+    if (!this.config || docs.length === 0) return;
+    const embeddings = getEmbeddings(this.config);
+    const vectors = assertValidEmbeddingVectors(
+      await embeddings.embedDocuments(docs.map(d => d.pageContent)),
+      docs.length
+    );
+
+    await this.withClient(async (client) => {
+      await this.ensureTable(client);
+      await client.query("BEGIN");
+      for (let i = 0; i < docs.length; i++) {
+        const doc = docs[i];
+        const tenantId = String(doc.metadata?.tenantId || this.config?.tenantId || "default");
+        const filename = String(doc.metadata?.filename || "unknown");
+        const ingestVersion = String(doc.metadata?.ingestVersion || "");
+        const vecLiteral = this.formatPgVector(vectors[i]);
+        await client.query(
+          `INSERT INTO "${this.table}" (id, tenant_id, filename, ingest_version, content, metadata, embedding)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::vector)`,
+          [
+            crypto.randomUUID(),
+            tenantId,
+            filename,
+            ingestVersion,
+            doc.pageContent,
+            JSON.stringify(doc.metadata || {}),
+            vecLiteral,
+          ]
+        );
+      }
+      await client.query("COMMIT");
+    });
+  }
+
+  async similaritySearchWithScore(
+    query: string,
+    k: number,
+    filenames: string[],
+    tenantId: string,
+    userRoles: string[]
+  ): Promise<Array<[Document, number]>> {
+    if (!this.config) throw new Error("Configuration required for pgvector search");
+    if (filenames.length === 0) return [];
+    const embeddings = getEmbeddings(this.config);
+    const vec = await embeddings.embedQuery(query);
+    const vecLiteral = this.formatPgVector(vec);
+    const fetchLimit = Math.min(100, Math.max(k * 2, 10));
+
+    return await this.withClient(async (client) => {
+      try {
+        const res = await client.query(
+          `SELECT content, metadata, (embedding <=> $1::vector) AS distance
+           FROM "${this.table}"
+           WHERE tenant_id = $2 AND filename = ANY($3::text[])
+           ORDER BY embedding <=> $1::vector ASC
+           LIMIT $4`,
+          [vecLiteral, tenantId, filenames, fetchLimit]
+        );
+        const out: Array<[Document, number]> = [];
+        for (const row of res.rows) {
+          const meta = (row.metadata && typeof row.metadata === "object" ? row.metadata : {}) as Record<string, any>;
+          if (hasDocumentAccess({ ...meta, tenantId }, tenantId, userRoles)) {
+            out.push([
+              new Document({ pageContent: String(row.content || ""), metadata: meta }),
+              Math.max(0, Number(row.distance ?? 0)),
+            ]);
+          }
+        }
+        return out.slice(0, k);
+      } catch (err: any) {
+        if (err?.code === "42P01") return [];
+        throw err;
+      }
+    });
+  }
+
+  async getAllByFilenames(
+    filenames: string[],
+    tenantId: string,
+    userRoles: string[],
+    limit: number = 1000
+  ): Promise<Document[]> {
+    if (filenames.length === 0) return [];
+    return await this.withClient(async (client) => {
+      try {
+        const res = await client.query(
+          `SELECT content, metadata
+           FROM "${this.table}"
+           WHERE tenant_id = $1 AND filename = ANY($2::text[])
+           ORDER BY created_at ASC
+           LIMIT $3`,
+          [tenantId, filenames, limit]
+        );
+        const docs: Document[] = [];
+        for (const row of res.rows) {
+          const meta = (row.metadata && typeof row.metadata === "object" ? row.metadata : {}) as Record<string, any>;
+          if (hasDocumentAccess({ ...meta, tenantId }, tenantId, userRoles)) {
+            docs.push(new Document({ pageContent: String(row.content || ""), metadata: meta }));
+          }
+        }
+        return docs;
+      } catch (err: any) {
+        if (err?.code === "42P01") return [];
+        throw err;
+      }
+    });
+  }
+
+  async listDocuments(tenantId: string, userRoles: string[]): Promise<string[]> {
+    return await this.withClient(async (client) => {
+      try {
+        const res = await client.query(
+          `SELECT DISTINCT filename, metadata->>'allowedRoles' AS allowed_roles
+           FROM "${this.table}"
+           WHERE tenant_id = $1`,
+          [tenantId]
+        );
+        const filenames = new Set<string>();
+        for (const row of res.rows) {
+          const meta = {
+            tenantId,
+            allowedRoles: row.allowed_roles ?? undefined,
+          };
+          if (row.filename && hasDocumentAccess(meta, tenantId, userRoles)) {
+            filenames.add(String(row.filename));
+          }
+        }
+        return Array.from(filenames);
+      } catch (err: any) {
+        if (err?.code === "42P01") return [];
+        throw err;
+      }
+    });
+  }
+
+  async deleteByFilename(filename: string, tenantId: string, excludeVersion?: string): Promise<void> {
+    await this.withClient(async (client) => {
+      try {
+        if (excludeVersion) {
+          await client.query(
+            `DELETE FROM "${this.table}" WHERE tenant_id = $1 AND filename = $2 AND ingest_version <> $3`,
+            [tenantId, filename, excludeVersion]
+          );
+        } else {
+          await client.query(
+            `DELETE FROM "${this.table}" WHERE tenant_id = $1 AND filename = $2`,
+            [tenantId, filename]
+          );
+        }
+      } catch (err: any) {
+        if (err?.code === "42P01") return;
+        throw err;
+      }
+    });
+  }
+
+  async healthCheck(): Promise<boolean> {
+    return await this.withClient(async (client) => {
+      const res = await client.query(
+        "SELECT 1 FROM pg_available_extensions WHERE name = 'vector'"
+      );
+      return (res.rowCount ?? 0) > 0;
+    });
+  }
+}
+
+export function resolveDefaultVectorStoreProvider(): "chroma" | "qdrant" | "pinecone" | "pgvector" {
   if (process.env.CHROMA_URL?.trim()) return "chroma";
   if (process.env.QDRANT_URL?.trim()) return "qdrant";
   if ((process.env.PINECONE_HOST || process.env.PINECONE_INDEX_HOST)?.trim()) return "pinecone";
+  if (process.env.PGVECTOR_URL?.trim()) return "pgvector";
   return "chroma";
 }
 
@@ -839,6 +1118,8 @@ export function getVectorStoreAdapter(config?: Partial<AppConfig>): IVectorStore
       return new QdrantAdapter(fullConfig);
     case "pinecone":
       return new PineconeAdapter(fullConfig);
+    case "pgvector":
+      return new PgVectorAdapter(fullConfig);
     case "chroma":
     default:
       return new ChromaAdapter(fullConfig);

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { validateSafeUrl } from "@/lib/config";
+import { isValidPgIdentifier, validateSafePgUrl, validateSafeUrl } from "@/lib/config";
 import { encodePathSegment, normalizeCleanBaseUrl } from "@/lib/connectors/types";
 import { rateLimit } from "@/lib/rate-limit";
 import { getClientIp } from "@/lib/validation";
@@ -12,7 +12,7 @@ import { recordAuditEvent } from "@/lib/security";
  * Verifies connectivity to the active vector store (ChromaDB, Qdrant, or Pinecone).
  */
 
-const ALLOWED_VECTOR_PROVIDERS = new Set(["chroma", "qdrant", "pinecone"]);
+const ALLOWED_VECTOR_PROVIDERS = new Set(["chroma", "qdrant", "pinecone", "pgvector"]);
 
 export async function GET(req: Request) {
   const ip = getClientIp(req);
@@ -26,8 +26,8 @@ export async function GET(req: Request) {
   if (requestedProvider && !ALLOWED_VECTOR_PROVIDERS.has(requestedProvider)) {
     return NextResponse.json({ error: "Invalid vectorStoreProvider" }, { status: 400 });
   }
-  const vectorStoreProvider = (requestedProvider || defaultProvider) as "chroma" | "qdrant" | "pinecone";
-  const vectorStoreUrl = searchParams.get("vectorStoreUrl") || undefined;
+  const vectorStoreProvider = (requestedProvider || defaultProvider) as "chroma" | "qdrant" | "pinecone" | "pgvector";
+  const vectorStoreUrl = req.headers.get("x-vector-store-url") || searchParams.get("vectorStoreUrl") || undefined;
   if (vectorStoreUrl && process.env.RAGCHAT_JWT_SECRET?.trim()) {
     const auth = resolveAuthContext(req);
     if (!auth) {
@@ -46,13 +46,19 @@ export async function GET(req: Request) {
   const vectorStoreIndex = searchParams.get("vectorStoreIndex") || undefined;
 
   if (vectorStoreUrl) {
-    if (!validateSafeUrl(vectorStoreUrl)) {
-      return NextResponse.json({ error: "Invalid vectorStoreUrl" }, { status: 400 });
-    }
-    try {
-      normalizeCleanBaseUrl(vectorStoreUrl, "vectorStoreUrl");
-    } catch {
-      return NextResponse.json({ error: "Invalid vectorStoreUrl" }, { status: 400 });
+    if (vectorStoreProvider === "pgvector") {
+      if (!validateSafePgUrl(vectorStoreUrl)) {
+        return NextResponse.json({ error: "Invalid vectorStoreUrl" }, { status: 400 });
+      }
+    } else {
+      if (!validateSafeUrl(vectorStoreUrl)) {
+        return NextResponse.json({ error: "Invalid vectorStoreUrl" }, { status: 400 });
+      }
+      try {
+        normalizeCleanBaseUrl(vectorStoreUrl, "vectorStoreUrl");
+      } catch {
+        return NextResponse.json({ error: "Invalid vectorStoreUrl" }, { status: 400 });
+      }
     }
   }
   if (vectorStoreIndex) {
@@ -65,6 +71,8 @@ export async function GET(req: Request) {
       } catch {
         return NextResponse.json({ error: "Invalid vectorStoreIndex" }, { status: 400 });
       }
+    } else if (vectorStoreProvider === "pgvector" && !isValidPgIdentifier(vectorStoreIndex.trim())) {
+      return NextResponse.json({ error: "Invalid vectorStoreIndex" }, { status: 400 });
     }
   }
 

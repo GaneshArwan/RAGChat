@@ -179,9 +179,15 @@ export default function RAGChatPage() {
         if (hasUserSelectedVectorStore.current && config.vectorStoreProvider) {
           params.set("vectorStoreProvider", config.vectorStoreProvider);
         }
-        if (config.vectorStoreUrl) params.set("vectorStoreUrl", config.vectorStoreUrl);
-        if (config.vectorStoreIndex) params.set("vectorStoreIndex", config.vectorStoreIndex);
         const headers: Record<string, string> = {};
+        if (config.vectorStoreUrl) {
+          if (config.vectorStoreProvider === "pgvector") {
+            headers["x-vector-store-url"] = config.vectorStoreUrl;
+          } else {
+            params.set("vectorStoreUrl", config.vectorStoreUrl);
+          }
+        }
+        if (config.vectorStoreIndex) params.set("vectorStoreIndex", config.vectorStoreIndex);
         if (config.vectorStoreApiKey) headers["x-vector-store-key"] = config.vectorStoreApiKey;
 
         const qs = params.toString();
@@ -225,9 +231,15 @@ export default function RAGChatPage() {
           roles: (config.userRoles || ["member"]).join(","),
           vectorStoreProvider: config.vectorStoreProvider || "chroma",
         });
-        if (config.vectorStoreUrl) params.set("vectorStoreUrl", config.vectorStoreUrl);
-        if (config.vectorStoreIndex) params.set("vectorStoreIndex", config.vectorStoreIndex);
         const headers: Record<string, string> = {};
+        if (config.vectorStoreUrl) {
+          if (config.vectorStoreProvider === "pgvector") {
+            headers["x-vector-store-url"] = config.vectorStoreUrl;
+          } else {
+            params.set("vectorStoreUrl", config.vectorStoreUrl);
+          }
+        }
+        if (config.vectorStoreIndex) params.set("vectorStoreIndex", config.vectorStoreIndex);
         if (config.vectorStoreApiKey) headers["x-vector-store-key"] = config.vectorStoreApiKey;
 
         const response = await fetch(`/api/documents?${params.toString()}`, {
@@ -677,6 +689,7 @@ export default function RAGChatPage() {
                         <option value="chroma">ChromaDB (Local / Self-Hosted)</option>
                         <option value="qdrant">Qdrant (REST Cloud / Cluster)</option>
                         <option value="pinecone">Pinecone (Serverless Namespaces)</option>
+                        <option value="pgvector">PostgreSQL (pgvector)</option>
                       </select>
                     </div>
 
@@ -684,18 +697,43 @@ export default function RAGChatPage() {
                       <div className="space-y-3 p-3.5 rounded-xl bg-emerald-500/5 border border-emerald-500/15 animate-in fade-in duration-200">
                         <div className="space-y-1">
                           <label className="text-[9px] font-bold text-emerald-600/70 uppercase tracking-widest px-1">
-                            {config.vectorStoreProvider === "pinecone" ? "Pinecone Index Host URL" : "Qdrant URL"}
+                            {config.vectorStoreProvider === "pinecone"
+                              ? "Pinecone Index Host URL"
+                              : config.vectorStoreProvider === "pgvector"
+                              ? "PostgreSQL Connection URL"
+                              : "Qdrant URL"}
                           </label>
-                          <input className="w-full bg-white dark:bg-emerald-900/60 border border-slate-200 dark:border-emerald-500/10 rounded-xl p-2.5 text-xs font-semibold outline-none" placeholder={config.vectorStoreProvider === "pinecone" ? "https://idx-xxxx.svc.pinecone.io" : "https://xxxx.qdrant.io:6333"} value={config.vectorStoreUrl || ""} onChange={(e) => setConfig({ ...config, vectorStoreUrl: e.target.value })} />
+                          <input
+                            type={config.vectorStoreProvider === "pgvector" ? "password" : "text"}
+                            className="w-full bg-white dark:bg-emerald-900/60 border border-slate-200 dark:border-emerald-500/10 rounded-xl p-2.5 text-xs font-semibold outline-none"
+                            placeholder={
+                              config.vectorStoreProvider === "pinecone"
+                                ? "https://idx-xxxx.svc.pinecone.io"
+                                : config.vectorStoreProvider === "pgvector"
+                                ? "postgresql://user:pass@db.example.com:5432/rag?sslmode=require"
+                                : "https://xxxx.qdrant.io:6333"
+                            }
+                            value={config.vectorStoreUrl || ""}
+                            onChange={(e) => setConfig({ ...config, vectorStoreUrl: e.target.value })}
+                          />
                         </div>
-                        <div className="space-y-1">
-                          <label className="text-[9px] font-bold text-emerald-600/70 uppercase tracking-widest px-1">Vector DB API Key</label>
-                          <input type="password" className="w-full bg-white dark:bg-emerald-900/60 border border-slate-200 dark:border-emerald-500/10 rounded-xl p-2.5 text-xs font-semibold outline-none" placeholder="Uses .env fallback if blank" value={config.vectorStoreApiKey || ""} onChange={(e) => setConfig({ ...config, vectorStoreApiKey: e.target.value })} />
-                        </div>
-                        {config.vectorStoreProvider === "qdrant" && (
+                        {config.vectorStoreProvider !== "pgvector" && (
                           <div className="space-y-1">
-                            <label className="text-[9px] font-bold text-emerald-600/70 uppercase tracking-widest px-1">Collection Name</label>
-                            <input className="w-full bg-white dark:bg-emerald-900/60 border border-slate-200 dark:border-emerald-500/10 rounded-xl p-2.5 text-xs font-semibold outline-none" placeholder="rag-chat" value={config.vectorStoreIndex || ""} onChange={(e) => setConfig({ ...config, vectorStoreIndex: e.target.value })} />
+                            <label className="text-[9px] font-bold text-emerald-600/70 uppercase tracking-widest px-1">Vector DB API Key</label>
+                            <input type="password" className="w-full bg-white dark:bg-emerald-900/60 border border-slate-200 dark:border-emerald-500/10 rounded-xl p-2.5 text-xs font-semibold outline-none" placeholder="Uses .env fallback if blank" value={config.vectorStoreApiKey || ""} onChange={(e) => setConfig({ ...config, vectorStoreApiKey: e.target.value })} />
+                          </div>
+                        )}
+                        {(config.vectorStoreProvider === "qdrant" || config.vectorStoreProvider === "pgvector") && (
+                          <div className="space-y-1">
+                            <label className="text-[9px] font-bold text-emerald-600/70 uppercase tracking-widest px-1">
+                              {config.vectorStoreProvider === "pgvector" ? "Table Name" : "Collection Name"}
+                            </label>
+                            <input
+                              className="w-full bg-white dark:bg-emerald-900/60 border border-slate-200 dark:border-emerald-500/10 rounded-xl p-2.5 text-xs font-semibold outline-none"
+                              placeholder={config.vectorStoreProvider === "pgvector" ? "rag_chunks" : "rag-chat"}
+                              value={config.vectorStoreIndex || ""}
+                              onChange={(e) => setConfig({ ...config, vectorStoreIndex: e.target.value })}
+                            />
                           </div>
                         )}
                       </div>

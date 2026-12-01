@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { canUseServerEnvCreds, ConfigSchema, validateSafeUrl } from "@/lib/config";
+import { canUseServerEnvCreds, ConfigSchema, isValidPgIdentifier, validateSafePgUrl, validateSafeUrl } from "@/lib/config";
 import { encodePathSegment, normalizeCleanBaseUrl } from "@/lib/connectors/types";
 import { rateLimit } from "@/lib/rate-limit";
 import { sanitizeLog, isSafeFilename, getClientIp, readRequestJsonBounded, PayloadTooLargeError } from "@/lib/validation";
@@ -14,7 +14,7 @@ import { deleteGraphByDoc } from "@/lib/graph-rag";
  * Supports tenant-isolated, RBAC-scoped listing and deleting of indexed documents.
  */
 
-const ALLOWED_VECTOR_PROVIDERS = new Set(["chroma", "qdrant", "pinecone"]);
+const ALLOWED_VECTOR_PROVIDERS = new Set(["chroma", "qdrant", "pinecone", "pgvector"]);
 
 function validateVectorStoreParams(
   provider: string,
@@ -22,13 +22,22 @@ function validateVectorStoreParams(
   index: unknown
 ): string | null {
   if (url !== undefined && url !== "") {
-    if (typeof url !== "string" || !validateSafeUrl(url)) {
+    if (typeof url !== "string") {
       return "Invalid vectorStoreUrl";
     }
-    try {
-      normalizeCleanBaseUrl(url, "vectorStoreUrl");
-    } catch {
-      return "Invalid vectorStoreUrl";
+    if (provider === "pgvector") {
+      if (!validateSafePgUrl(url)) {
+        return "Invalid vectorStoreUrl";
+      }
+    } else {
+      if (!validateSafeUrl(url)) {
+        return "Invalid vectorStoreUrl";
+      }
+      try {
+        normalizeCleanBaseUrl(url, "vectorStoreUrl");
+      } catch {
+        return "Invalid vectorStoreUrl";
+      }
     }
   }
   if (index !== undefined && index !== "") {
@@ -41,6 +50,8 @@ function validateVectorStoreParams(
       } catch {
         return "Invalid vectorStoreIndex";
       }
+    } else if (provider === "pgvector" && !isValidPgIdentifier(index.trim())) {
+      return "Invalid vectorStoreIndex";
     }
   }
   return null;
@@ -77,8 +88,8 @@ export async function GET(req: Request) {
     if (requestedProvider && !ALLOWED_VECTOR_PROVIDERS.has(requestedProvider)) {
       return NextResponse.json({ error: "Invalid vectorStoreProvider" }, { status: 400 });
     }
-    const vectorStoreProvider = (requestedProvider || resolveDefaultVectorStoreProvider()) as "chroma" | "qdrant" | "pinecone";
-    const vectorStoreUrl = searchParams.get("vectorStoreUrl") || undefined;
+    const vectorStoreProvider = (requestedProvider || resolveDefaultVectorStoreProvider()) as "chroma" | "qdrant" | "pinecone" | "pgvector";
+    const vectorStoreUrl = req.headers.get("x-vector-store-url") || searchParams.get("vectorStoreUrl") || undefined;
     const vectorStoreApiKey = req.headers.get("x-vector-store-key") || undefined;
     const vectorStoreIndex = searchParams.get("vectorStoreIndex") || undefined;
     const paramErr = validateVectorStoreParams(vectorStoreProvider, vectorStoreUrl, vectorStoreIndex);
@@ -94,6 +105,14 @@ export async function GET(req: Request) {
     if (
       vectorStoreProvider === "pinecone" &&
       ((!vectorStoreUrl && !envPineconeHost) || (!vectorStoreApiKey && !(allowEnvPinecone && process.env.PINECONE_API_KEY)))
+    ) {
+      return NextResponse.json({ documents: [] });
+    }
+    if (
+      vectorStoreProvider === "pgvector" &&
+      !vectorStoreUrl &&
+      !process.env.PGVECTOR_URL &&
+      !process.env.POSTGRES_URL
     ) {
       return NextResponse.json({ documents: [] });
     }
@@ -194,7 +213,7 @@ export async function DELETE(req: Request) {
       validConfig
         ? { ...validConfig, tenantId }
         : {
-            vectorStoreProvider: effectiveProvider as "chroma" | "qdrant" | "pinecone",
+            vectorStoreProvider: effectiveProvider as "chroma" | "qdrant" | "pinecone" | "pgvector",
             vectorStoreUrl: config?.vectorStoreUrl,
             vectorStoreApiKey: config?.vectorStoreApiKey,
             vectorStoreIndex: config?.vectorStoreIndex,

@@ -2403,3 +2403,128 @@ test("loop sweep 30: bracketed/PII GraphRAG headers, multiline section normaliza
     assert.equal(attackerCol.includes("__"), false);
   }
 });
+
+test("pgvector adapter and near-realtime upsert-before-delete + Qdrant payload indexes", async () => {
+  // 1. ConfigSchema + PgVectorAdapter validation
+  const okPg = config.ConfigSchema.safeParse({
+    provider: "openai",
+    apiKey: "sk-test",
+    modelId: "gpt-4o-mini",
+    vectorStoreProvider: "pgvector",
+    vectorStoreUrl: "postgresql://u:secret@db.example.com:5432/rag?sslmode=require",
+    vectorStoreIndex: "rag_chunks_v2",
+  });
+  assert.equal(okPg.success, true);
+
+  assert.equal(
+    config.ConfigSchema.safeParse({
+      provider: "openai",
+      apiKey: "sk-test",
+      modelId: "gpt-4o-mini",
+      vectorStoreProvider: "pgvector",
+      vectorStoreUrl: "postgresql://u:secret@db.example.com:5432/rag?sslkey=/etc/key",
+    }).success,
+    false
+  );
+  assert.equal(
+    config.ConfigSchema.safeParse({
+      provider: "openai",
+      apiKey: "sk-test",
+      modelId: "gpt-4o-mini",
+      vectorStoreProvider: "pgvector",
+      vectorStoreUrl: "postgresql://u:secret@db.example.com:5432/rag",
+      vectorStoreIndex: "bad-table; DROP TABLE x",
+    }).success,
+    false
+  );
+
+  // 2. computeStoreKey credential-stripped consistency for pgvector
+  assert.equal(
+    jobs.computeStoreKey("pgvector", "rag_chunks", "postgresql://u1:pw1@db.example.com:5432/rag?sslmode=require"),
+    jobs.computeStoreKey("pgvector", "rag_chunks", "postgresql://u2:pw2@db.example.com:5432/rag")
+  );
+  assert.notEqual(
+    jobs.computeStoreKey("pgvector", "rag_chunks", "postgresql://u:p@db1.example.com:5432/rag"),
+    jobs.computeStoreKey("pgvector", "rag_chunks", "postgresql://u:p@db2.example.com:5432/rag")
+  );
+
+  const pgAdapter = vectorStore.getVectorStoreAdapter({
+    vectorStoreProvider: "pgvector",
+    vectorStoreUrl: "postgresql://u:p@db.example.com:5432/rag",
+    vectorStoreIndex: "rag_chunks",
+  });
+  assert.equal(pgAdapter.provider, "pgvector");
+
+  // 3. ingestVersion stamping + Qdrant payload index creation + upsert-before-delete cleanup
+  const { chunks } = await chunking.chunkDocumentsWithContext(
+    [new Document({ pageContent: "Near-realtime knowledge update." })],
+    "live.md",
+    { tenantId: "default", ingestVersion: "ver-2" }
+  );
+  assert.equal(chunks[0].metadata.ingestVersion, "ver-2");
+
+  const prevAllow = process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS;
+  process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS = "true";
+  const indexFields = [];
+  let deleteFilter = null;
+  const mockSrv = http.createServer((req, res) => {
+    const rawChunks = [];
+    req.on("data", (c) => rawChunks.push(c));
+    req.on("end", () => {
+      const bodyStr = Buffer.concat(rawChunks).toString("utf8");
+      if (req.url === "/api/embed") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ embeddings: [[0.1, 0.2, 0.3]] }));
+        return;
+      }
+      if (req.method === "GET" && req.url === "/collections/rag-chat") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ result: { status: "green" } }));
+        return;
+      }
+      if (req.method === "PUT" && req.url === "/collections/rag-chat/index") {
+        indexFields.push(JSON.parse(bodyStr).field_name);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ result: { operation_id: 1, status: "completed" } }));
+        return;
+      }
+      if (req.method === "PUT" && req.url?.startsWith("/collections/rag-chat/points")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ result: { operation_id: 2, status: "completed" } }));
+        return;
+      }
+      if (req.method === "POST" && req.url?.startsWith("/collections/rag-chat/points/delete")) {
+        deleteFilter = JSON.parse(bodyStr).filter;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ result: { operation_id: 3, status: "completed" } }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+  await new Promise((resolve) => mockSrv.listen(0, "127.0.0.1", resolve));
+  const port = mockSrv.address().port;
+  try {
+    const qAdapter = vectorStore.getVectorStoreAdapter({
+      provider: "custom",
+      modelId: "llama3",
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      embeddingProvider: "custom",
+      embeddingBaseUrl: `http://127.0.0.1:${port}`,
+      vectorStoreProvider: "qdrant",
+      vectorStoreUrl: `http://127.0.0.1:${port}`,
+      vectorStoreIndex: "rag-chat",
+      tenantId: "default",
+    });
+    await qAdapter.indexDocuments(chunks);
+    assert.deepEqual(indexFields, ["tenantId", "filename", "ingestVersion"]);
+    await jobs.cleanupStaleVersions("default", [{ filename: "live.md" }], qAdapter, "ver-2");
+    assert.deepEqual(deleteFilter.must_not, [{ key: "ingestVersion", match: { value: "ver-2" } }]);
+  } finally {
+    if (prevAllow === undefined) delete process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS;
+    else process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS = prevAllow;
+    await connectorTypes.closeSafeDispatcher();
+    await new Promise((resolve) => mockSrv.close(resolve));
+  }
+});

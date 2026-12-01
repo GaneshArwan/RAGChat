@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import crypto from "node:crypto";
 import { z } from "zod";
 import { Document } from "@langchain/core/documents";
 import { ConfigSchema } from "@/lib/config";
@@ -11,7 +12,7 @@ import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { getEmbeddings } from "@/lib/embeddings";
 import { clampWriteRoles, getProtectedFilenames, hasDocumentAccess, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
-import { buildGroupDeltaContent, checkDeltaHash, commitContentHashes, computeStoreKey, enqueueIngestJob, getJob, listJobs, prepareStaleCleanup, withDocumentLocks } from "@/lib/jobs";
+import { buildGroupDeltaContent, checkDeltaHash, cleanupStaleVersions, commitContentHashes, computeStoreKey, enqueueIngestJob, getJob, listJobs, withDocumentLocks } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const MAX_CHUNKS_PER_BATCH = 2000;
@@ -160,6 +161,7 @@ export async function POST(req: Request) {
 
         const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
         await withDocumentLocks(tenantId, storeKey, Array.from(groupedItems.keys()), async () => {
+          const ingestVersion = crypto.randomUUID();
           const lockedProtected = await getProtectedFilenames(adapter, tenantId, auth.roles);
           for (const [filename, group] of groupedItems.entries()) {
             if (lockedProtected.has(filename)) continue;
@@ -177,7 +179,7 @@ export async function POST(req: Request) {
             const { chunks, redactions } = await chunkDocumentsWithContext(
               group.docs,
               filename,
-              { tenantId, allowedRoles: roles, enablePiiRedaction: !!config.enablePiiRedaction, sourceType: group.sourceType }
+              { tenantId, allowedRoles: roles, enablePiiRedaction: !!config.enablePiiRedaction, sourceType: group.sourceType, ingestVersion }
             );
             totalRedactions += redactions;
             if (chunks.length > 0) {
@@ -192,10 +194,8 @@ export async function POST(req: Request) {
 
           if (allChunks.length > 0) {
             getEmbeddings(config);
-            for (const p of pendingHashes) {
-              await prepareStaleCleanup(tenantId, p.filename, adapter, p.storeKey, p.hadExisting);
-            }
             await adapter.indexDocuments(allChunks);
+            await cleanupStaleVersions(tenantId, pendingHashes, adapter, ingestVersion);
             indexGraphFromDocs(allChunks, tenantId, storeKey);
             commitContentHashes(tenantId, pendingHashes);
           }
