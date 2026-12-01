@@ -104,7 +104,7 @@ export function isSafeFilename(filename: string): boolean {
   if (filename !== filename.trim()) return false;
   if (filename.includes("..") || filename.includes("/") || filename.includes("\\")) return false;
   if (/[\x00-\x1f\x7f]/.test(filename)) return false;
-  if (!/^[a-zA-Z0-9_\-\.\s()]+$/.test(filename)) return false;
+  if (!/^[a-zA-Z0-9_\-. ()]+$/.test(filename)) return false;
   return /[a-zA-Z0-9]/.test(filename);
 }
 

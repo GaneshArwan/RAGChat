@@ -1735,3 +1735,23 @@ test("loop sweep 22: RFC 4180 multi-line parseCsv, XML entity decoding, and AWS 
   assert.equal(canon.canonicalUri, "/reports/Q1%20%282026%29.txt");
   assert.equal(canon.canonicalQuery, "list-type=2&prefix=docs%2FO%27Brien%20%28v1%29%2F");
 });
+
+test("loop sweep 23: sanitizeConnectorSourceName always satisfies isSafeFilename across control/Unicode whitespace and punctuation", () => {
+  const samples = [
+    "gmail_Q4\tReport_123456.txt",
+    "notion_Line1\nLine2.md",
+    "webhook-jira-PROJ\r1.md",
+    "doc\u2028line\u2029sep.md",
+    "...",
+    "___",
+  ];
+  for (const s of samples) {
+    const out = connectorTypes.sanitizeConnectorSourceName(s);
+    assert.equal(/[\x00-\x1f\x7f\u2028\u2029]/.test(out), false, `control/unicode ws in ${out}`);
+    assert.equal(validation.isSafeFilename(out), true, `expected safe filename for ${s} -> ${out}`);
+  }
+  assert.equal(connectorTypes.sanitizeConnectorSourceName("..."), "connector-doc");
+  assert.equal(connectorTypes.sanitizeConnectorSourceName("___"), "connector-doc");
+  assert.equal(validation.isSafeFilename("doc\u2028sep.md"), false);
+  assert.equal(validation.isSafeFilename("Quarterly Report (2026).pdf"), true);
+});

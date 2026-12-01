@@ -705,10 +705,13 @@ export function encodePathSegments(rawPath: string, label: string = "path"): str
 export function sanitizeConnectorSourceName(raw: string): string {
   const cleaned = raw
     .replace(/^https?:\/\//, "")
-    .replace(/[^a-zA-Z0-9_\-\.\s()]+/g, "_")
+    .replace(/[^a-zA-Z0-9_\-. ()]+/g, "_")
     .replace(/\.{2,}/g, ".")
+    .replace(/ {2,}/g, " ")
+    .trim()
+    .slice(0, 120)
     .trim();
-  return cleaned.slice(0, 120).trim() || "connector-doc";
+  return /[a-zA-Z0-9]/.test(cleaned) ? cleaned : "connector-doc";
 }
 
 const FORBIDDEN_SQL_WORDS = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|copy|execute|call|do|replace|rename|attach|detach|set|set_config|current_setting|load_file|load_extension|pg_read_file|pg_read_binary_file|pg_ls_[a-z0-9_]+|pg_stat_file|pg_stat_activity|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_hba_file_rules|pg_file_settings|pg_ident_file_mappings|pg_config|pg_notify|pg_advisory_[a-z0-9_]+|pg_try_advisory_[a-z0-9_]+|pg_switch_wal|pg_backup_[a-z0-9_]+|pg_create_restore_point|(?:query|table|database|schema|cursor)_to_xml(?:[a-z0-9_]*)|xml(?:table|parse|forest|root|pi|comment|serialize)|xpath(?:_exists)?|dblink(?:_[a-z0-9_]+)?|lo_(?:import|export|get|put|from_bytea|unlink|open|creat|create|close|lseek(?:64)?|tell(?:64)?|truncate(?:64)?)|loread|lowrite|sleep|benchmark|pg_sleep|into)\b|\b(?:url|file|s3|s3cluster|remote|remoteSecure|mysql|postgresql|jdbc|odbc|hdfs|gcs|azureBlobStorage)\s*\(/i;
