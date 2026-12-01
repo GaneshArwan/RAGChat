@@ -1315,3 +1315,82 @@ test("loop sweep 16 hardening: eval recall file-scope, rerank index/endpoint, au
     await new Promise((resolve) => srv.close(resolve));
   }
 });
+
+test("loop sweep 17 hardening: exact-bound stream cancel, pre-split section/boundary PII redaction, Pinecone fail-closed, Cohere key gate", async () => {
+  let cancelled = false;
+  const exactStream = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new Uint8Array([97, 98, 99, 100])); // 4 bytes == maxBytes
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const textOut = await connectorTypes.readResponseTextBounded(new Response(exactStream), 4);
+  assert.equal(textOut, "abcd");
+  assert.equal(cancelled, true);
+
+  const longPrefix = "a ".repeat(498); // ~996 chars
+  const boundaryEmail = "alice@example.com";
+  const chunkRes = await chunking.chunkDocumentsWithContext(
+    [
+      new Document({
+        pageContent: `${longPrefix}${boundaryEmail} ${"b ".repeat(100)}`,
+        metadata: { section: "Contact bob@example.com for access" },
+      }),
+    ],
+    "notes.txt",
+    { tenantId: "t1", enablePiiRedaction: true }
+  );
+  assert.equal(chunkRes.redactions, 2);
+  for (const ch of chunkRes.chunks) {
+    assert.ok(!ch.pageContent.includes("alice@example.com"));
+    assert.ok(!ch.pageContent.includes("bob@example.com"));
+    assert.ok(!String(ch.metadata?.section || "").includes("bob@example.com"));
+  }
+
+  const cohereNoCustom = await ragPipeline.rerankDocuments(
+    "q",
+    [
+      new Document({ pageContent: "doc1", metadata: { filename: "a.txt", page: 1 } }),
+      new Document({ pageContent: "doc2", metadata: { filename: "b.txt", page: 1 } }),
+    ],
+    {
+      provider: "openai",
+      apiKey: "sk-main-llm-secret",
+      modelId: "gpt-4o-mini",
+      useReranking: true,
+      rerankProvider: "cohere",
+      rerankKeySource: "main",
+    },
+    "sk-main-llm-secret",
+    undefined,
+    2
+  );
+  assert.equal(cohereNoCustom.reranked, false);
+
+  let pcStatus = 400;
+  const srv = http.createServer((_req, res) => {
+    res.writeHead(pcStatus, { "content-type": "application/json" });
+    res.end(JSON.stringify({ message: "pod index unsupported" }));
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const addr = srv.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+
+  try {
+    const pinecone = vectorStore.getVectorStoreAdapter({
+      provider: "openai",
+      modelId: "gpt-4o-mini",
+      vectorStoreProvider: "pinecone",
+      vectorStoreUrl: `http://127.0.0.1:${port}`,
+      vectorStoreApiKey: "test-key",
+    });
+    await assert.rejects(() => pinecone.listDocuments("t1", ["admin"]), /Pinecone list failed \(400\)/);
+    pcStatus = 404;
+    await assert.rejects(() => pinecone.listDocuments("t1", ["admin"]), /Pinecone list failed \(404\)/);
+  } finally {
+    await connectorTypes.closeSafeDispatcher();
+    await new Promise((resolve) => srv.close(resolve));
+  }
+});

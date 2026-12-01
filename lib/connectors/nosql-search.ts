@@ -271,6 +271,7 @@ export async function fetchRedisDbConnector(input: ConnectorPayload): Promise<Co
     ...redisOpts,
     maxRetriesPerRequest: 1,
     connectTimeout: 4000,
+    commandTimeout: 5000,
     retryStrategy: () => null,
   });
   client.on("error", () => {});

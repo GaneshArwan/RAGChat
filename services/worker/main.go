@@ -137,11 +137,11 @@ func splitChunks(text, filename string, page int, fallbackSection string, chunkS
 
 	cleaned := strings.TrimSpace(text)
 	if cleaned == "" {
-		return nil
+		return []ChunkOutput{}
 	}
 
 	runes := []rune(cleaned)
-	var chunks []ChunkOutput
+	chunks := make([]ChunkOutput, 0)
 	step := chunkSize - overlap
 	if step <= 0 {
 		step = chunkSize

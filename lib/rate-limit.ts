@@ -58,6 +58,7 @@ class StandardDriver implements IRedisClient {
     const baseOpts: RedisOptions = {
       maxRetriesPerRequest: 1,
       connectTimeout: 3000,
+      commandTimeout: 3000,
       retryStrategy: () => null,
     };
     this.client = typeof options === "string"

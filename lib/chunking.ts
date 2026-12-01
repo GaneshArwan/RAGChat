@@ -55,14 +55,26 @@ export async function chunkDocumentsWithContext(
       sourceType,
     };
     if (doc.metadata?.section) {
-      safeMetadata.section = String(doc.metadata.section).slice(0, 80);
+      let sectionVal = String(doc.metadata.section).slice(0, 80);
+      if (options.enablePiiRedaction) {
+        const secRes = redactPii(sectionVal);
+        sectionVal = secRes.text;
+        totalRedactions += secRes.redactions;
+      }
+      safeMetadata.section = sectionVal;
     }
     if (doc.metadata?.loc) {
       safeMetadata.loc = typeof doc.metadata.loc === "string"
         ? doc.metadata.loc
         : JSON.stringify(doc.metadata.loc);
     }
-    return new Document({ pageContent: doc.pageContent, metadata: safeMetadata });
+    let rawContent = doc.pageContent;
+    if (options.enablePiiRedaction) {
+      const contentRes = redactPii(rawContent);
+      rawContent = contentRes.text;
+      totalRedactions += contentRes.redactions;
+    }
+    return new Document({ pageContent: rawContent, metadata: safeMetadata });
   });
 
   const split = await chunker.splitDocuments(preparedDocs);
@@ -71,12 +83,7 @@ export async function chunkDocumentsWithContext(
   const chunks = split
     .filter(c => c.pageContent.trim().length > 0)
     .map((chunk, chunkIndex) => {
-      let body = chunk.pageContent.trim();
-      if (options.enablePiiRedaction) {
-        const res = redactPii(body);
-        body = res.text;
-        totalRedactions += res.redactions;
-      }
+      const body = chunk.pageContent.trim();
 
       const detected = extractSectionHeading(body) || chunk.metadata?.section;
       if (detected) lastSection = detected;

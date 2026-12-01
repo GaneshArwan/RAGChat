@@ -201,8 +201,13 @@ export async function rerankDocuments(
     let payload: Record<string, any> = {};
 
     if (provider === "cohere") {
+      const cohereKey = config.rerankKeySource === "custom" ? (config.rerankApiKey || "") : "";
+      if (!cohereKey) {
+        console.warn("[RAG] Cohere rerank skipped: dedicated Cohere API key required.");
+        return { docs: docs.slice(0, topN), reranked: false };
+      }
       endpoint = "https://api.cohere.com/v2/rerank";
-      if (rerankKey) headers["Authorization"] = `Bearer ${rerankKey}`;
+      headers["Authorization"] = `Bearer ${cohereKey}`;
       payload = {
         model: config.rerankModelId || "rerank-english-v3.0",
         query,
@@ -210,8 +215,13 @@ export async function rerankDocuments(
         top_n: topN,
       };
     } else if (provider === "voyage") {
+      const voyageKey = config.rerankKeySource === "custom" ? (config.rerankApiKey || "") : "";
+      if (!voyageKey) {
+        console.warn("[RAG] Voyage rerank skipped: dedicated Voyage API key required.");
+        return { docs: docs.slice(0, topN), reranked: false };
+      }
       endpoint = "https://api.voyageai.com/v1/rerank";
-      if (rerankKey) headers["Authorization"] = `Bearer ${rerankKey}`;
+      headers["Authorization"] = `Bearer ${voyageKey}`;
       payload = {
         model: config.rerankModelId || "rerank-2",
         query,

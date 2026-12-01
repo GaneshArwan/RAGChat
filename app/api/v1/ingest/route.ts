@@ -185,7 +185,9 @@ export async function POST(req: Request) {
       redactions: totalRedactions,
     });
   } catch (error: any) {
-    console.error("[Enterprise Ingest] Error:", sanitizeLog(error?.message || "Unknown error"));
-    return NextResponse.json({ error: "Enterprise ingest failed" }, { status: 500 });
+    const msg = error?.message || "Enterprise ingest failed";
+    console.error("[Enterprise Ingest] Error:", sanitizeLog(msg));
+    const isClientError = /required|invalid|must be|must use|must not|prohibited|disallowed|only read-only|unbalanced|blocked|unsupported|malformed/i.test(msg);
+    return NextResponse.json({ error: isClientError ? sanitizeLog(msg) : "Enterprise ingest failed" }, { status: isClientError ? 400 : 500 });
   }
 }

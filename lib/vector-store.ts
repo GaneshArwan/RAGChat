@@ -640,8 +640,11 @@ export class PineconeAdapter implements IVectorStoreAdapter {
     return allIds.slice(0, maxVectors);
   }
 
-  private async fetchVectorsByIds(tenantId: string, ids: string[]): Promise<Record<string, any>> {
-    const merged: Record<string, any> = {};
+  private async forEachFetchedVectorBatch(
+    tenantId: string,
+    ids: string[],
+    onBatch: (vectors: Record<string, any>) => boolean | void
+  ): Promise<void> {
     for (let i = 0; i < ids.length; i += 20) {
       const batch = ids.slice(i, i + 20);
       const params = new URLSearchParams({ namespace: tenantId });
@@ -652,9 +655,9 @@ export class PineconeAdapter implements IVectorStoreAdapter {
         throw new Error(`Pinecone fetch failed (${fetchRes.status})`);
       }
       const fetchData = await readResponseJsonBounded(fetchRes, 8 * 1024 * 1024);
-      Object.assign(merged, fetchData?.vectors || {});
+      const stop = onBatch(fetchData?.vectors || {});
+      if (stop === false) break;
     }
-    return merged;
   }
 
   async getAllByFilenames(
@@ -681,15 +684,16 @@ export class PineconeAdapter implements IVectorStoreAdapter {
         const listData = await readResponseJsonBounded(listRes, 2 * 1024 * 1024);
         const pageIds: string[] = (listData?.vectors || []).map((v: any) => v.id).filter(Boolean);
         if (pageIds.length > 0) {
-          const vectors = await this.fetchVectorsByIds(tenantId, pageIds);
-          for (const vec of Object.values<any>(vectors)) {
-            const meta = vec?.metadata || {};
-            if (filenameSet.has(meta.filename) && hasDocumentAccess({ ...meta, tenantId }, tenantId, userRoles)) {
-              const { text, ...rest } = meta;
-              docs.push(new Document({ pageContent: String(text || ""), metadata: rest }));
-              if (docs.length >= limit) break;
+          await this.forEachFetchedVectorBatch(tenantId, pageIds, (vectors) => {
+            for (const vec of Object.values<any>(vectors)) {
+              const meta = vec?.metadata || {};
+              if (filenameSet.has(meta.filename) && hasDocumentAccess({ ...meta, tenantId }, tenantId, userRoles)) {
+                const { text, ...rest } = meta;
+                docs.push(new Document({ pageContent: String(text || ""), metadata: rest }));
+                if (docs.length >= limit) return false;
+              }
             }
-          }
+          });
         }
         paginationToken = listData?.pagination?.next;
         if (!paginationToken || pageIds.length === 0) break;
@@ -702,24 +706,18 @@ export class PineconeAdapter implements IVectorStoreAdapter {
   }
 
   async listDocuments(tenantId: string, userRoles: string[]): Promise<string[]> {
-    try {
-      const ids = await this.listAllVectorIds(tenantId, 50000);
-      if (ids.length === 0) return [];
-      const vectors = await this.fetchVectorsByIds(tenantId, ids);
-      const filenames = new Set<string>();
+    const ids = await this.listAllVectorIds(tenantId, 50000);
+    if (ids.length === 0) return [];
+    const filenames = new Set<string>();
+    await this.forEachFetchedVectorBatch(tenantId, ids, (vectors) => {
       for (const vec of Object.values<any>(vectors)) {
         const meta = vec?.metadata || {};
         if (meta?.filename && hasDocumentAccess({ ...meta, tenantId }, tenantId, userRoles)) {
           filenames.add(meta.filename);
         }
       }
-      return Array.from(filenames);
-    } catch (err: any) {
-      if (err?.status === 400 || err?.status === 404) {
-        return [];
-      }
-      throw err;
-    }
+    });
+    return Array.from(filenames);
   }
 
   async deleteByFilename(filename: string, tenantId: string): Promise<void> {
@@ -749,13 +747,14 @@ export class PineconeAdapter implements IVectorStoreAdapter {
       throw err;
     }
     if (ids.length === 0) return;
-    const vectors = await this.fetchVectorsByIds(tenantId, ids);
     const matchingIds: string[] = [];
-    for (const [id, vec] of Object.entries<any>(vectors)) {
-      if (vec?.metadata?.filename === filename) {
-        matchingIds.push(id);
+    await this.forEachFetchedVectorBatch(tenantId, ids, (vectors) => {
+      for (const [id, vec] of Object.entries<any>(vectors)) {
+        if (vec?.metadata?.filename === filename) {
+          matchingIds.push(id);
+        }
       }
-    }
+    });
     for (let i = 0; i < matchingIds.length; i += 100) {
       const batch = matchingIds.slice(i, i + 100);
       const res = await this.fetchPinecone(

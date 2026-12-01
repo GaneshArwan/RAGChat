@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { validateSafeUrl } from "@/lib/config";
+import { encodePathSegment, normalizeCleanBaseUrl } from "@/lib/connectors/types";
 import { rateLimit } from "@/lib/rate-limit";
 import { getClientIp } from "@/lib/validation";
 import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
@@ -42,6 +44,29 @@ export async function GET(req: Request) {
   }
   const vectorStoreApiKey = req.headers.get("x-vector-store-key") || undefined;
   const vectorStoreIndex = searchParams.get("vectorStoreIndex") || undefined;
+
+  if (vectorStoreUrl) {
+    if (!validateSafeUrl(vectorStoreUrl)) {
+      return NextResponse.json({ error: "Invalid vectorStoreUrl" }, { status: 400 });
+    }
+    try {
+      normalizeCleanBaseUrl(vectorStoreUrl, "vectorStoreUrl");
+    } catch {
+      return NextResponse.json({ error: "Invalid vectorStoreUrl" }, { status: 400 });
+    }
+  }
+  if (vectorStoreIndex) {
+    if (vectorStoreIndex.length > 128) {
+      return NextResponse.json({ error: "Invalid vectorStoreIndex" }, { status: 400 });
+    }
+    if (vectorStoreProvider === "qdrant") {
+      try {
+        encodePathSegment(vectorStoreIndex, "Qdrant collection");
+      } catch {
+        return NextResponse.json({ error: "Invalid vectorStoreIndex" }, { status: 400 });
+      }
+    }
+  }
 
   try {
     const adapter = getVectorStoreAdapter({

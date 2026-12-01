@@ -176,3 +176,20 @@ func TestRedactPIIPhoneBoundariesAndNoNumericCorruption(t *testing.T) {
 		t.Fatalf("expected %q, got %q", expected, redacted)
 	}
 }
+
+func TestProcessBlankDocumentReturnsEmptyChunksArray(t *testing.T) {
+	payload := ProcessRequest{
+		Documents: []ProcessDocInput{{Filename: "empty.txt", Content: "   \n\t  "}},
+	}
+	body, _ := json.Marshal(payload)
+	req := httptest.NewRequest(http.MethodPost, "/v1/process", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	newRouter().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `"chunks":[]`) {
+		t.Fatalf("expected empty JSON array chunks:[], got %s", rec.Body.String())
+	}
+}

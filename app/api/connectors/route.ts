@@ -150,7 +150,9 @@ export async function POST(req: Request) {
       redactions: totalRedactions,
     });
   } catch (error: any) {
-    console.error("[Connectors] Sync error:", sanitizeLog(error?.message || "Unknown error"));
-    return NextResponse.json({ error: sanitizeLog(error?.message || "Connector sync failed") }, { status: 500 });
+    const msg = error?.message || "Connector sync failed";
+    console.error("[Connectors] Sync error:", sanitizeLog(msg));
+    const isClientError = /required|invalid|must be|must use|must not|prohibited|disallowed|only read-only|unbalanced|blocked|unsupported|malformed/i.test(msg);
+    return NextResponse.json({ error: sanitizeLog(msg) }, { status: isClientError ? 400 : 500 });
   }
 }

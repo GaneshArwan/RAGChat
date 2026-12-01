@@ -734,11 +734,18 @@ export function AuditApiModal({
       if (auditRes.ok) {
         const d = await safeReadJson(auditRes);
         setEvents(d.events || []);
+      } else {
+        setEvents([]);
       }
       if (jobsRes.ok) {
         const j = await safeReadJson(jobsRes);
         setJobs(j.jobs || []);
+      } else {
+        setJobs([]);
       }
+    } catch {
+      setEvents([]);
+      setJobs([]);
     } finally {
       setLoading(false);
     }
@@ -754,10 +761,14 @@ export function AuditApiModal({
     ])
       .then(([auditData, jobsData]) => {
         if (!active) return;
-        if (auditData?.events) setEvents(auditData.events);
-        if (jobsData?.jobs) setJobs(jobsData.jobs);
+        setEvents(Array.isArray(auditData?.events) ? auditData.events : []);
+        setJobs(Array.isArray(jobsData?.jobs) ? jobsData.jobs : []);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!active) return;
+        setEvents([]);
+        setJobs([]);
+      });
     return () => {
       active = false;
     };

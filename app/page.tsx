@@ -121,11 +121,7 @@ export default function RAGChatPage() {
         config.rerankModelId && 
         (config.rerankProvider === "custom"
           ? config.rerankBaseUrl
-          : (config.rerankKeySource === "custom"
-              ? config.rerankApiKey
-              : (config.rerankKeySource === "embedding"
-                  ? (config.embeddingKeySource === "main" ? config.apiKey : config.embeddingApiKey)
-                  : config.apiKey)))
+          : Boolean(config.rerankApiKey))
       ))
     )) &&
     
@@ -665,7 +661,7 @@ export default function RAGChatPage() {
                   <div className="space-y-4">
                     <div className="space-y-1.5">
                       <label htmlFor="cfg-vector-store" className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide px-1">Vector Store DB</label>
-                      <select id="cfg-vector-store" className="w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 hover:border-emerald-600/50 transition-colors" value={config.vectorStoreProvider || "chroma"} onChange={(e) => { hasUserSelectedVectorStore.current = true; setConfig({ ...config, vectorStoreProvider: e.target.value as any }); }}>
+                      <select id="cfg-vector-store" className="w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 hover:border-emerald-600/50 transition-colors" value={config.vectorStoreProvider || "chroma"} onChange={(e) => { hasUserSelectedVectorStore.current = true; setConfig({ ...config, vectorStoreProvider: e.target.value as any, vectorStoreUrl: "", vectorStoreApiKey: "", vectorStoreIndex: "" }); }}>
                         <option value="chroma">ChromaDB (Local / Self-Hosted)</option>
                         <option value="qdrant">Qdrant (REST Cloud / Cluster)</option>
                         <option value="pinecone">Pinecone (Serverless Namespaces)</option>
@@ -701,6 +697,8 @@ export default function RAGChatPage() {
                           ...config,
                           embeddingProvider: prov,
                           embeddingModelId: "",
+                          embeddingBaseUrl: "",
+                          embeddingApiKey: "",
                           ...(prov !== "custom" && prov !== config.provider ? { embeddingKeySource: "custom" as const } : {}),
                         });
                       }}>
@@ -779,7 +777,7 @@ export default function RAGChatPage() {
                                 rerankProvider: prov,
                                 rerankModelId: "",
                                 rerankBaseUrl: "",
-                                ...((prov === "cohere" || prov === "voyage") && (config.rerankKeySource || "main") === "main" && (!config.apiKey || config.provider === "custom")
+                                ...(prov === "cohere" || prov === "voyage"
                                   ? { rerankKeySource: "custom" as const }
                                   : {}),
                               });
@@ -807,20 +805,32 @@ export default function RAGChatPage() {
                               )}
 
                               <div className="space-y-3 pt-1">
-                                 <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                                   <label className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 uppercase tracking-wide">Rerank Key</label>
-                                   <div className={cn("flex bg-white dark:bg-emerald-900/40 p-0.5 rounded-lg border border-slate-200 dark:border-emerald-500/20", fieldErr(((config.rerankKeySource || "main") === "main" && !config.apiKey) || (config.rerankKeySource === "embedding" && !(config.embeddingKeySource === "main" ? config.apiKey : config.embeddingApiKey))))}>
-                                     {["main", "embedding", "custom"].map((s) => (
-                                       <button type="button" key={s} onClick={() => setConfig({...config, rerankKeySource: s as any})} className={cn("px-2 py-1 text-[8px] font-bold uppercase rounded-md transition-colors", (config.rerankKeySource || "main") === s ? "bg-emerald-600 text-white" : "text-slate-600 dark:text-emerald-300 hover:text-emerald-700")}>
-                                         {s.toUpperCase()}
-                                       </button>
-                                     ))}
-                                   </div>
-                                 </div>
-                                 {config.rerankKeySource === "custom" && (
-                                   <div className="relative">
-                                     <input type="password" placeholder="" className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl pl-10 pr-3 py-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 transition-colors", fieldErr(config.rerankProvider !== "custom" && !config.rerankApiKey))} value={config.rerankApiKey || ""} onChange={(e) => setConfig({...config, rerankApiKey: e.target.value})} />
-                                     <Key size={14} aria-hidden="true" className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 dark:text-emerald-400" />
+                                 {config.rerankProvider === "custom" ? (
+                                   <>
+                                     <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                                       <label className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 uppercase tracking-wide">Rerank Key</label>
+                                       <div className="flex bg-white dark:bg-emerald-900/40 p-0.5 rounded-lg border border-slate-200 dark:border-emerald-500/20">
+                                         {["main", "embedding", "custom"].map((s) => (
+                                           <button type="button" key={s} onClick={() => setConfig({...config, rerankKeySource: s as any})} className={cn("px-2 py-1 text-[8px] font-bold uppercase rounded-md transition-colors", (config.rerankKeySource || "main") === s ? "bg-emerald-600 text-white" : "text-slate-600 dark:text-emerald-300 hover:text-emerald-700")}>
+                                             {s.toUpperCase()}
+                                           </button>
+                                         ))}
+                                       </div>
+                                     </div>
+                                     {config.rerankKeySource === "custom" && (
+                                       <div className="relative">
+                                         <input type="password" placeholder="" className="w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl pl-10 pr-3 py-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 transition-colors" value={config.rerankApiKey || ""} onChange={(e) => setConfig({...config, rerankApiKey: e.target.value})} />
+                                         <Key size={14} aria-hidden="true" className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 dark:text-emerald-400" />
+                                       </div>
+                                     )}
+                                   </>
+                                 ) : (
+                                   <div className="space-y-1.5">
+                                     <label className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 uppercase px-1 tracking-wide">Rerank API Key</label>
+                                     <div className="relative">
+                                       <input type="password" placeholder="" className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl pl-10 pr-3 py-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 transition-colors", fieldErr(!config.rerankApiKey))} value={config.rerankApiKey || ""} onChange={(e) => setConfig({...config, rerankKeySource: "custom", rerankApiKey: e.target.value})} />
+                                       <Key size={14} aria-hidden="true" className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 dark:text-emerald-400" />
+                                     </div>
                                    </div>
                                  )}
                               </div>
@@ -942,7 +952,11 @@ export default function RAGChatPage() {
                       <span className="text-[10px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">Distributed State</span>
                     </div>
                     <label className="relative inline-flex items-center cursor-pointer scale-90">
-                      <input type="checkbox" aria-label="Distributed State Redis" className="sr-only peer" checked={!!config.useRedis} onChange={(e) => setConfig({...config, useRedis: e.target.checked})} />
+                      <input type="checkbox" aria-label="Distributed State Redis" className="sr-only peer" checked={!!config.useRedis} onChange={(e) => setConfig({
+                        ...config,
+                        useRedis: e.target.checked,
+                        ...(!e.target.checked ? { redisProvider: "" as any, redisUrl: "", redisToken: "", redisHost: "", redisPassword: "" } : {}),
+                      })} />
                       <div className="w-10 h-5 bg-slate-200 rounded-full peer dark:bg-emerald-900/40 peer-focus-visible:ring-2 peer-focus-visible:ring-emerald-600 peer-focus-visible:ring-offset-2 peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-600 shadow-inner"></div>
                     </label>
                   </div>
@@ -951,7 +965,7 @@ export default function RAGChatPage() {
                     <div className="space-y-4">
                       <div className="space-y-1.5">
                         <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wide px-1">Redis Provider</label>
-                        <select className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600", fieldErr(!config.redisProvider))} value={config.redisProvider || ""} onChange={(e) => setConfig({...config, redisProvider: e.target.value as any})}>
+                        <select className={cn("w-full bg-white dark:bg-emerald-900/60 border border-slate-300 dark:border-emerald-500/20 rounded-xl p-3 text-xs font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600", fieldErr(!config.redisProvider))} value={config.redisProvider || ""} onChange={(e) => setConfig({...config, redisProvider: e.target.value as any, redisUrl: "", redisToken: "", redisHost: "", redisPassword: ""})}>
                           <option value="" disabled hidden>Please Select Provider</option>
                           <option value="upstash">Upstash (REST)</option>
                           <option value="standard">Standard (TCP)</option>

@@ -436,19 +436,25 @@ export async function readResponseTextBounded(
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let hitDone = false;
   try {
     while (total < maxBytes) {
       const { done, value } = await reader.read();
-      if (done || !value) break;
+      if (done || !value) {
+        hitDone = true;
+        break;
+      }
       const remaining = maxBytes - total;
       if (value.byteLength > remaining) {
         chunks.push(value.subarray(0, remaining));
         total += remaining;
-        await reader.cancel().catch(() => {});
         break;
       }
       chunks.push(value);
       total += value.byteLength;
+    }
+    if (!hitDone) {
+      await reader.cancel().catch(() => {});
     }
   } finally {
     reader.releaseLock();
