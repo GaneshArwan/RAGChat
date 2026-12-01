@@ -1964,3 +1964,132 @@ test("loop sweep 25: custom .chat() endpoint, edit-stable deduplicateConnectorDo
   ]);
   assert.notEqual(dA, dB);
 });
+
+test("loop sweep 26: explicit main keySource overrides stale custom key, headless omitted keySource still honored, and Qdrant ensureCollection 409 idempotency", async () => {
+  const parsedMain = config.ConfigSchema.parse({
+    provider: "openai",
+    apiKey: "sk-main-fresh",
+    modelId: "gpt-4o-mini",
+    embeddingProvider: "openai",
+    embeddingModelId: "text-embedding-3-small",
+    embeddingKeySource: "main",
+    embeddingApiKey: "sk-old-revoked",
+  });
+  const embMain = embeddings.getEmbeddings(parsedMain);
+  assert.equal(embMain.apiKey || embMain.clientConfig?.apiKey, "sk-main-fresh");
+
+  const parsedHeadless = config.ConfigSchema.parse({
+    provider: "anthropic",
+    apiKey: "sk-ant-test",
+    modelId: "claude-sonnet-4-5",
+    embeddingProvider: "openai",
+    embeddingModelId: "text-embedding-3-small",
+    embeddingApiKey: "sk-headless-emb",
+  });
+  const embHeadless = embeddings.getEmbeddings(parsedHeadless);
+  assert.equal(embHeadless.apiKey || embHeadless.clientConfig?.apiKey, "sk-headless-emb");
+
+  const authHeadersSeen = [];
+  const qdrantActions = [];
+  const mockSrv = http.createServer((req, res) => {
+    const url = String(req.url || "");
+    if (url.endsWith("/rerank")) {
+      authHeadersSeen.push(String(req.headers.authorization || ""));
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ results: [{ index: 1 }, { index: 0 }] }));
+      return;
+    }
+    if (url.endsWith("/api/embed")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ embeddings: [[0.1, 0.2, 0.3]] }));
+      return;
+    }
+    if (url === "/collections/rag-chat" && req.method === "GET") {
+      qdrantActions.push("GET_COL");
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ status: { error: "Not found" } }));
+      return;
+    }
+    if (url === "/collections/rag-chat" && req.method === "PUT") {
+      qdrantActions.push("PUT_COL_409");
+      res.writeHead(409, { "content-type": "application/json" });
+      res.end(JSON.stringify({ status: { error: "Already exists" } }));
+      return;
+    }
+    if (url.startsWith("/collections/rag-chat/points") && req.method === "PUT") {
+      qdrantActions.push("PUT_POINTS_200");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ status: "ok" }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => mockSrv.listen(0, "127.0.0.1", resolve));
+  const addr = mockSrv.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  const prevAllow = process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS;
+  process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS = "true";
+
+  try {
+    const docs = [
+      new Document({ pageContent: "d1", metadata: { filename: "a.txt", page: 1 } }),
+      new Document({ pageContent: "d2", metadata: { filename: "b.txt", page: 1 } }),
+    ];
+    await ragPipeline.rerankDocuments(
+      "q",
+      docs,
+      config.ConfigSchema.parse({
+        provider: "custom",
+        apiKey: "fresh-main-token",
+        modelId: "llama3",
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        useReranking: true,
+        rerankProvider: "custom",
+        rerankKeySource: "main",
+        rerankApiKey: "stale-revoked-token",
+      }),
+      "ignored",
+      `http://127.0.0.1:${port}/rerank`,
+      2
+    );
+    await ragPipeline.rerankDocuments(
+      "q",
+      docs,
+      config.ConfigSchema.parse({
+        provider: "openai",
+        apiKey: "sk-main",
+        modelId: "gpt-4o-mini",
+        useReranking: true,
+        rerankProvider: "custom",
+        rerankApiKey: "rk-headless",
+      }),
+      "rk-headless",
+      `http://127.0.0.1:${port}/rerank`,
+      2
+    );
+    assert.deepEqual(authHeadersSeen, ["Bearer fresh-main-token", "Bearer rk-headless"]);
+
+    const qdrantAdapter = vectorStore.getVectorStoreAdapter({
+      provider: "custom",
+      modelId: "llama3",
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      embeddingProvider: "custom",
+      embeddingBaseUrl: `http://127.0.0.1:${port}`,
+      vectorStoreProvider: "qdrant",
+      vectorStoreUrl: `http://127.0.0.1:${port}`,
+      vectorStoreIndex: "rag-chat",
+      tenantId: "default",
+    });
+    await qdrantAdapter.indexDocuments([
+      new Document({ pageContent: "hello qdrant", metadata: { filename: "a.txt", page: 1, tenantId: "default" } }),
+    ]);
+    assert.deepEqual(qdrantActions, ["GET_COL", "PUT_COL_409", "PUT_POINTS_200"]);
+  } finally {
+    if (prevAllow === undefined) delete process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS;
+    else process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS = prevAllow;
+    await connectorTypes.closeSafeDispatcher();
+    await new Promise((resolve) => mockSrv.close(resolve));
+  }
+});

@@ -191,7 +191,12 @@ export async function POST(req: Request) {
 
     const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
     const lockResult = await withDocumentLocks(tenantId, storeKey, Array.from(groupedUploads.keys()), async () => {
+      const lockedProtected = await getProtectedFilenames(adapter, tenantId, auth.roles);
       for (const [filename, group] of groupedUploads.entries()) {
+        if (lockedProtected.has(filename)) {
+          skippedFiles.push(filename);
+          continue;
+        }
         const delta = checkDeltaHash(tenantId, filename, buildGroupDeltaContent(group.docs), adapter, {
           storeIndex: config.vectorStoreIndex,
           storeUrl: config.vectorStoreUrl,

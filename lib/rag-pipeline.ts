@@ -234,15 +234,17 @@ export async function rerankDocuments(
       const customKey =
         config.rerankKeySource === "custom"
           ? (config.rerankApiKey?.trim() || "")
-          : config.rerankApiKey?.trim()
-          ? config.rerankApiKey.trim()
+          : config.rerankKeySource === "main"
+          ? (config.provider === "custom" ? (config.apiKey?.trim() || "") : "")
           : config.rerankKeySource === "embedding"
           ? ((config.embeddingProvider || config.provider) === "custom"
               ? (config.embeddingKeySource === "custom"
                   ? (config.embeddingApiKey?.trim() || "")
-                  : (config.provider === "custom" ? (config.apiKey?.trim() || "") : ""))
+                  : config.embeddingKeySource === "main"
+                  ? (config.provider === "custom" ? (config.apiKey?.trim() || "") : "")
+                  : (config.embeddingApiKey?.trim() || (config.provider === "custom" ? (config.apiKey?.trim() || "") : "")))
               : "")
-          : (config.provider === "custom" ? (config.apiKey?.trim() || "") : "");
+          : (config.rerankApiKey?.trim() || (config.provider === "custom" ? (config.apiKey?.trim() || "") : ""));
       if (customKey) headers["Authorization"] = `Bearer ${customKey}`;
       payload = {
         model: config.rerankModelId,

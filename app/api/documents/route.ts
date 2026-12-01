@@ -201,20 +201,22 @@ export async function DELETE(req: Request) {
             tenantId,
           }
     );
-    if (!auth.roles.includes("admin")) {
-      const accessible = await adapter.listDocuments(tenantId, auth.roles);
-      if (!accessible.includes(filename)) {
-        return NextResponse.json({ error: "Forbidden or document not found for your role" }, { status: 403 });
-      }
-    }
     const effectiveUrl = validConfig ? validConfig.vectorStoreUrl : config?.vectorStoreUrl;
     const effectiveIndex = validConfig ? validConfig.vectorStoreIndex : config?.vectorStoreIndex;
     const storeKey = computeStoreKey(adapter.provider, effectiveIndex, effectiveUrl);
-    await withDocumentLocks(tenantId, storeKey, [filename], async () => {
+    const lockRes = await withDocumentLocks(tenantId, storeKey, [filename], async () => {
+      if (!auth.roles.includes("admin")) {
+        const accessible = await adapter.listDocuments(tenantId, auth.roles);
+        if (!accessible.includes(filename)) {
+          return NextResponse.json({ error: "Forbidden or document not found for your role" }, { status: 403 });
+        }
+      }
       await adapter.deleteByFilename(filename, tenantId);
       clearContentHash(tenantId, filename, storeKey);
       deleteGraphByDoc(filename, tenantId, storeKey);
+      return null;
     });
+    if (lockRes) return lockRes;
 
     if (shouldRecordAudit(validConfig?.enableAuditLog, auth.authMode)) {
       recordAuditEvent({

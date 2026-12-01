@@ -198,7 +198,7 @@ export const ConfigSchema = z.object({
   // Embedding Overrides
   embeddingProvider: OptionalEmbeddingProvider,
   embeddingModelId: z.string().optional(),
-  embeddingKeySource: z.enum(["main", "custom"]).default("main"),
+  embeddingKeySource: z.enum(["main", "custom"]).optional(),
   embeddingApiKey: z.string().optional(), // If empty, use apiKey
   embeddingBaseUrl: z.string().optional(), // Specific for local/custom embeddings
   
@@ -206,7 +206,7 @@ export const ConfigSchema = z.object({
   useReranking: z.boolean().default(false),
   rerankProvider: OptionalRerankProvider,
   rerankModelId: z.string().optional(),
-  rerankKeySource: z.enum(["main", "embedding", "custom"]).default("main"),
+  rerankKeySource: z.enum(["main", "embedding", "custom"]).optional(),
   rerankApiKey: z.string().optional(), // If empty, use apiKey or fallback
   rerankBaseUrl: z.string().optional(), // Specific for local/custom reranking
 

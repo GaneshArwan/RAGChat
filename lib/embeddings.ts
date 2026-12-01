@@ -41,10 +41,16 @@ export function getEmbeddings(config: AppConfig) {
   if (provider === "gemini" || provider === "openai") {
     if (config.embeddingKeySource === "custom") {
       apiKey = config.embeddingApiKey?.trim() || "";
-    } else if (config.provider === provider) {
-      apiKey = config.embeddingApiKey?.trim() || config.apiKey?.trim() || "";
+    } else if (config.embeddingKeySource === "main") {
+      if (config.provider === provider) {
+        apiKey = config.apiKey?.trim() || "";
+      } else {
+        throw new Error("Dedicated embedding API key is required when embedding provider differs from inference provider");
+      }
     } else if (config.embeddingApiKey?.trim()) {
       apiKey = config.embeddingApiKey.trim();
+    } else if (config.provider === provider) {
+      apiKey = config.apiKey?.trim() || "";
     } else {
       throw new Error("Dedicated embedding API key is required when embedding provider differs from inference provider");
     }

@@ -287,7 +287,7 @@ export class QdrantAdapter implements IVectorStoreAdapter {
       10000
     );
     await createRes.body?.cancel().catch(() => {});
-    if (!createRes.ok) {
+    if (!createRes.ok && createRes.status !== 409) {
       throw new Error(`Failed to create Qdrant collection (${createRes.status})`);
     }
   }
