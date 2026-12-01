@@ -266,6 +266,11 @@ export function assertSafeDbUrlParams(parsed: URL): void {
   }
 }
 
+function buildTlsOptions(rawHostname: string): Record<string, any> {
+  const clean = rawHostname.trim().replace(/^\[|\]$/g, "");
+  return clean && net.isIP(clean) === 0 ? { servername: clean } : {};
+}
+
 export async function buildPgClientConfig(
   connStr: string,
   isClientSupplied: boolean
@@ -288,7 +293,7 @@ export async function buildPgClientConfig(
     user: parsed.username ? decodeURIComponent(parsed.username) : undefined,
     password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
     database: parsed.pathname.replace(/^\//, "") || undefined,
-    ssl: useSsl ? { servername: parsed.hostname.replace(/^\[|\]$/g, "") } : undefined,
+    ssl: useSsl ? buildTlsOptions(parsed.hostname) : undefined,
     connectionTimeoutMillis: 8000,
     query_timeout: 10000,
   };
@@ -317,7 +322,7 @@ export async function buildMysqlClientConfig(
     password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
     database: parsed.pathname.replace(/^\//, "") || undefined,
     multipleStatements: false,
-    ssl: useSsl ? { servername: parsed.hostname.replace(/^\[|\]$/g, "") } : undefined,
+    ssl: useSsl ? buildTlsOptions(parsed.hostname) : undefined,
     connectTimeout: 8000,
   };
 }
@@ -344,7 +349,7 @@ export async function buildRedisClientOptions(
     username: parsed.username ? decodeURIComponent(parsed.username) : undefined,
     password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
     db: dbNum,
-    tls: parsed.protocol === "rediss:" ? { servername: parsed.hostname.replace(/^\[|\]$/g, "") } : undefined,
+    tls: parsed.protocol === "rediss:" ? buildTlsOptions(parsed.hostname) : undefined,
   };
 }
 
@@ -503,17 +508,32 @@ export async function safeFetch(url: string, init?: RequestInit, timeoutMs: numb
       const nextUrl = new URL(location, currentUrl).toString();
       const prevOrigin = new URL(currentUrl).origin;
       const nextOrigin = new URL(nextUrl).origin;
-      if (prevOrigin !== nextOrigin && currentInit.headers) {
+      const method = (currentInit.method || "GET").toUpperCase();
+      const isCrossOrigin = prevOrigin !== nextOrigin;
+      const convertToGet = res.status === 303 || ((res.status === 301 || res.status === 302) && method === "POST");
+      if (isCrossOrigin && !convertToGet && currentInit.body !== undefined) {
+        throw new Error("Blocked cross-origin redirect with request body");
+      }
+      if (isCrossOrigin && currentInit.headers) {
         const prevHeaders = new Headers(currentInit.headers);
         const safeHeaders = new Headers();
-        for (const allowed of ["accept", "content-type", "user-agent"]) {
+        const allowedCrossOrigin = convertToGet
+          ? ["accept", "user-agent"]
+          : ["accept", "content-type", "user-agent"];
+        for (const allowed of allowedCrossOrigin) {
           const val = prevHeaders.get(allowed);
           if (val) safeHeaders.set(allowed, val);
         }
         currentInit = { ...currentInit, headers: safeHeaders };
       }
-      if (res.status === 303) {
-        currentInit = { ...currentInit, method: "GET", body: undefined };
+      if (convertToGet) {
+        let nextHeaders = currentInit.headers;
+        if (nextHeaders) {
+          const h = new Headers(nextHeaders);
+          h.delete("content-type");
+          nextHeaders = h;
+        }
+        currentInit = { ...currentInit, method: "GET", body: undefined, headers: nextHeaders };
       }
       currentUrl = nextUrl;
       continue;

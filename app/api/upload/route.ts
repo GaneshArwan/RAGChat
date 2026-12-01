@@ -97,6 +97,7 @@ export async function POST(req: Request) {
     const requestedRoles = allowedRolesRaw ? normalizeRoles(allowedRolesRaw) : undefined;
     const allowedRoles = clampWriteRoles(requestedRoles, auth);
     const adapter = getVectorStoreAdapter({ ...config, tenantId });
+    getEmbeddings(config);
     const protectedFiles = await getProtectedFilenames(adapter, tenantId, auth.roles);
 
     const allDocs: Document[] = [];

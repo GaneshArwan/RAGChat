@@ -186,7 +186,8 @@ export async function fetchSlackConnector(input: ConnectorPayload): Promise<Conn
     .reverse()
     .filter((m: any) => typeof m.text === "string" && m.text.trim())
     .map((m: any) => {
-      const ts = m.ts ? new Date(parseFloat(m.ts) * 1000).toISOString() : "";
+      const parsedTs = m.ts !== undefined && m.ts !== null ? Number.parseFloat(String(m.ts)) : Number.NaN;
+      const ts = Number.isFinite(parsedTs) ? new Date(parsedTs * 1000).toISOString() : "";
       return `[${ts}] ${m.user || m.bot_id || "user"}: ${m.text}`;
     })
     .join("\n");

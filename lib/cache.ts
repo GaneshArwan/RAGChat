@@ -4,6 +4,7 @@ import Redis, { RedisOptions } from "ioredis";
 import { AppConfig, canUseServerEnvCreds, validateSafeUrl, isSafeHost } from "./config";
 import { assertSafeHostDns, buildRedisClientOptions, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch } from "./connectors/types";
 import crypto from "crypto";
+import net from "node:net";
 import { sanitizeLog } from "./validation";
 
 /**
@@ -150,12 +151,13 @@ async function getRedisClient(config: AppConfig): Promise<IRedisClient | null> {
         console.error("[Cache] Blocked Redis host DNS:", sanitizeLog(config.redisHost));
         return null;
       }
+      const rawRedisHost = config.redisHost.trim().replace(/^\[|\]$/g, "");
       const options: RedisOptions = {
         host: pinnedHost,
         port: config.redisPort || 6379,
         password: config.redisPassword,
         db: config.redisDb || 0,
-        tls: config.redisTls ? { servername: config.redisHost.trim().replace(/^\[|\]$/g, "") } : undefined,
+        tls: config.redisTls ? (net.isIP(rawRedisHost) === 0 ? { servername: rawRedisHost } : {}) : undefined,
       };
       return new StandardDriver(options);
     }

@@ -78,6 +78,7 @@ export async function POST(req: Request) {
       );
     }
 
+    getEmbeddings(config);
     const tenantId = auth.tenantId;
     const roles = clampWriteRoles(allowedRoles, auth);
     const adapter = getVectorStoreAdapter({ ...config, tenantId });

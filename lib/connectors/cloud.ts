@@ -211,17 +211,23 @@ export async function fetchGoogleDriveConnector(input: ConnectorPayload): Promis
   const docs: ConnectorDocument[] = [];
 
   for (const f of files) {
+    let encodedId: string;
+    try {
+      encodedId = encodePathSegment(String(f?.id || ""), "Google Drive file ID");
+    } catch {
+      continue;
+    }
     let text = "";
     if (f.mimeType === "application/vnd.google-apps.document") {
       const expRes = await safeFetch(
-        `https://www.googleapis.com/drive/v3/files/${encodePathSegment(String(f.id || ""), "Google Drive file ID")}/export?mimeType=text/plain`,
+        `https://www.googleapis.com/drive/v3/files/${encodedId}/export?mimeType=text/plain`,
         { headers }
       );
       if (expRes.ok) text = await readResponseTextBounded(expRes, 2 * 1024 * 1024);
       else await drainResponse(expRes);
     } else if (f.mimeType?.startsWith("text/") || f.mimeType === "application/json") {
       const dlRes = await safeFetch(
-        `https://www.googleapis.com/drive/v3/files/${encodePathSegment(String(f.id || ""), "Google Drive file ID")}?alt=media`,
+        `https://www.googleapis.com/drive/v3/files/${encodedId}?alt=media`,
         { headers }
       );
       if (dlRes.ok) text = await readResponseTextBounded(dlRes, 2 * 1024 * 1024);

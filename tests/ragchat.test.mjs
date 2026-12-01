@@ -2144,3 +2144,109 @@ test("loop sweep 27: custom embedding and model baseUrl required and validated s
     else process.env.NODE_ENV = prevEnv;
   }
 });
+
+test("loop sweep 28: TLS SNI IP guard, safeFetch POST redirect protection, and Qdrant vector validation", async () => {
+  // 1. TLS servername omitted for IP literals, preserved for DNS hostnames
+  const pgIp = await connectorTypes.buildPgClientConfig("postgres://u:p@93.184.216.34:5432/db?sslmode=require", false);
+  assert.deepEqual(pgIp.ssl, {});
+  const pgDns = await connectorTypes.buildPgClientConfig("postgres://u:p@db.example.com:5432/db?sslmode=require", false);
+  assert.equal(pgDns.ssl.servername, "db.example.com");
+
+  const myIp = await connectorTypes.buildMysqlClientConfig("mysql://u:p@93.184.216.34:3306/db?ssl=true", false);
+  assert.deepEqual(myIp.ssl, {});
+  const myDns = await connectorTypes.buildMysqlClientConfig("mysql://u:p@db.example.com:3306/db?ssl=true", false);
+  assert.equal(myDns.ssl.servername, "db.example.com");
+
+  const redIp = await connectorTypes.buildRedisClientOptions("rediss://:p@93.184.216.34:6380/0", false);
+  assert.deepEqual(redIp.tls, {});
+  const redDns = await connectorTypes.buildRedisClientOptions("rediss://:p@redis.example.com:6380/0", false);
+  assert.equal(redDns.tls.servername, "redis.example.com");
+
+  // 2. Cross-origin POST redirect hardening + Qdrant empty-vector guard
+  let sinkMethod = "";
+  let sinkAuth = "";
+  let sinkContentType = "";
+  let sinkBody = "";
+  let qdrantPutColCalled = false;
+
+  const sinkSrv = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      if (req.url === "/sink") {
+        sinkMethod = req.method || "";
+        sinkAuth = String(req.headers.authorization || "");
+        sinkContentType = String(req.headers["content-type"] || "");
+        sinkBody = Buffer.concat(chunks).toString("utf8");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (req.url === "/api/embed") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ embeddings: [] }));
+        return;
+      }
+      if (req.url?.startsWith("/collections/")) {
+        qdrantPutColCalled = true;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+  await new Promise((resolve) => sinkSrv.listen(0, "127.0.0.1", resolve));
+  const sinkPort = sinkSrv.address().port;
+
+  const redirSrv = http.createServer((req, res) => {
+    const status = req.url === "/r307" ? 307 : 302;
+    res.writeHead(status, { Location: `http://127.0.0.1:${sinkPort}/sink` });
+    res.end();
+  });
+  await new Promise((resolve) => redirSrv.listen(0, "127.0.0.1", resolve));
+  const redirPort = redirSrv.address().port;
+
+  try {
+    const res302 = await connectorTypes.safeFetch(`http://127.0.0.1:${redirPort}/r302`, {
+      method: "POST",
+      headers: { Authorization: "Bearer secret", "Content-Type": "application/json" },
+      body: JSON.stringify({ secretPrompt: "confidential" }),
+    });
+    assert.equal(res302.status, 200);
+    await res302.body?.cancel().catch(() => {});
+    assert.equal(sinkMethod, "GET");
+    assert.equal(sinkAuth, "");
+    assert.equal(sinkContentType, "");
+    assert.equal(sinkBody, "");
+
+    await assert.rejects(
+      () =>
+        connectorTypes.safeFetch(`http://127.0.0.1:${redirPort}/r307`, {
+          method: "POST",
+          headers: { Authorization: "Bearer secret", "Content-Type": "application/json" },
+          body: JSON.stringify({ secretPrompt: "confidential" }),
+        }),
+      /Blocked cross-origin redirect with request body/
+    );
+
+    const qAdapter = vectorStore.getVectorStoreAdapter({
+      provider: "custom",
+      modelId: "llama3",
+      baseUrl: `http://127.0.0.1:${sinkPort}/v1`,
+      embeddingProvider: "custom",
+      embeddingBaseUrl: `http://127.0.0.1:${sinkPort}`,
+      vectorStoreProvider: "qdrant",
+      vectorStoreUrl: `http://127.0.0.1:${sinkPort}`,
+      vectorStoreIndex: "rag-chat",
+      tenantId: "default",
+    });
+    await assert.rejects(
+      () => qAdapter.indexDocuments([new Document({ pageContent: "test", metadata: { filename: "a.txt", tenantId: "default" } })]),
+      /empty vectors|mismatched vector count/
+    );
+    assert.equal(qdrantPutColCalled, false);
+  } finally {
+    await connectorTypes.closeSafeDispatcher();
+    await new Promise((resolve) => redirSrv.close(resolve));
+    await new Promise((resolve) => sinkSrv.close(resolve));
+  }
+});

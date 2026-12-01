@@ -223,6 +223,22 @@ class ChromaAdapter implements IVectorStoreAdapter {
   }
 }
 
+function assertValidEmbeddingVectors(vectors: unknown, expectedCount: number): number[][] {
+  if (!Array.isArray(vectors) || vectors.length !== expectedCount) {
+    throw new Error("Embedding provider returned mismatched vector count");
+  }
+  const dim = Array.isArray(vectors[0]) ? vectors[0].length : 0;
+  if (dim === 0) {
+    throw new Error("Embedding provider returned empty vectors");
+  }
+  for (const v of vectors) {
+    if (!Array.isArray(v) || v.length !== dim) {
+      throw new Error("Embedding provider returned inconsistent vector dimensions");
+    }
+  }
+  return vectors as number[][];
+}
+
 export class QdrantAdapter implements IVectorStoreAdapter {
   provider: "qdrant" = "qdrant";
   private config?: AppConfig;
@@ -295,7 +311,10 @@ export class QdrantAdapter implements IVectorStoreAdapter {
   async indexDocuments(docs: Document[]): Promise<void> {
     if (!this.config || docs.length === 0) return;
     const embeddings = getEmbeddings(this.config);
-    const vectors = await embeddings.embedDocuments(docs.map(d => d.pageContent));
+    const vectors = assertValidEmbeddingVectors(
+      await embeddings.embedDocuments(docs.map(d => d.pageContent)),
+      docs.length
+    );
     await this.ensureCollection(vectors[0].length);
 
     const points = docs.map((doc, idx) => ({
@@ -548,7 +567,10 @@ export class PineconeAdapter implements IVectorStoreAdapter {
   async indexDocuments(docs: Document[]): Promise<void> {
     if (!this.config || docs.length === 0) return;
     const embeddings = getEmbeddings(this.config);
-    const vectors = await embeddings.embedDocuments(docs.map(d => d.pageContent));
+    const vectors = assertValidEmbeddingVectors(
+      await embeddings.embedDocuments(docs.map(d => d.pageContent)),
+      docs.length
+    );
 
     const byTenant = new Map<string, Array<{ id: string; values: number[]; metadata: Record<string, string | number | boolean | string[]> }>>();
     for (let idx = 0; idx < docs.length; idx++) {

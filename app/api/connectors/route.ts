@@ -65,6 +65,7 @@ export async function POST(req: Request) {
       );
     }
 
+    getEmbeddings(config);
     const rawDocs = await runConnector(connector);
     const tenantId = auth.tenantId;
     const roles = clampWriteRoles(allowedRoles, auth);

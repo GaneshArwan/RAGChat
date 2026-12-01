@@ -20,8 +20,14 @@ export async function fetchGmailConnector(input: ConnectorPayload): Promise<Conn
   const docs: ConnectorDocument[] = [];
 
   for (const m of messages) {
+    let encodedMsgId: string;
+    try {
+      encodedMsgId = encodePathSegment(String(m?.id || ""), "Gmail message id");
+    } catch {
+      continue;
+    }
     const msgRes = await safeFetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodePathSegment(String(m.id || ""), "Gmail message id")}?format=full`,
+      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodedMsgId}?format=full`,
       { headers }
     );
     if (!msgRes.ok) {
@@ -42,7 +48,7 @@ export async function fetchGmailConnector(input: ConnectorPayload): Promise<Conn
     }
 
     docs.push({
-      sourceName: sanitizeConnectorSourceName(`gmail_${subject}_${m.id.slice(0, 6)}.txt`),
+      sourceName: sanitizeConnectorSourceName(`gmail_${subject}_${String(m.id).slice(0, 6)}.txt`),
       content: `# ${subject}\nFrom: ${from}\nDate: ${date}\n\n${bodyText.slice(0, 30000)}`,
       metadata: { source: `gmail://${m.id}`, section: subject.slice(0, 80), page: 1 },
     });
@@ -141,8 +147,14 @@ export async function fetchGcsConnector(input: ConnectorPayload): Promise<Connec
 
   const docs: ConnectorDocument[] = [];
   for (const it of items) {
+    let encodedObj: string;
+    try {
+      encodedObj = encodePathSegment(String(it?.name || ""), "GCS object");
+    } catch {
+      continue;
+    }
     const objRes = await safeFetch(
-      `https://storage.googleapis.com/storage/v1/b/${encodePathSegment(bucket, "GCS bucket")}/o/${encodePathSegment(String(it.name || ""), "GCS object")}?alt=media`,
+      `https://storage.googleapis.com/storage/v1/b/${encodePathSegment(bucket, "GCS bucket")}/o/${encodedObj}?alt=media`,
       { headers }
     );
     if (!objRes.ok) {
