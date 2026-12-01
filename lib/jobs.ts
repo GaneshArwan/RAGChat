@@ -75,16 +75,20 @@ function ensureHashesHydrated(): void {
 function persistHashes(): void {
   const dir = process.env.RAGCHAT_STATE_DIR?.trim();
   if (!dir) return;
+  const file = path.join(dir, "content-hashes.json");
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   try {
     fs.mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, "content-hashes.json");
-    const tmp = `${file}.tmp`;
     const serialized: Record<string, string> = {};
     for (const [k, v] of contentHashRegistry.entries()) serialized[k] = v;
     fs.writeFileSync(tmp, JSON.stringify(serialized), "utf8");
     fs.renameSync(tmp, file);
   } catch {
-    // Best-effort persistence on writable volumes
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {
+      // Ignore cleanup errors
+    }
   }
 }
 

@@ -113,6 +113,15 @@ func sha256Hex(s string) string {
 
 const maxChunksPerDoc = 5000
 
+func sanitizeSection(s string) string {
+	cleaned := strings.Join(strings.Fields(strings.NewReplacer("\r", " ", "\n", " ").Replace(s)), " ")
+	runes := []rune(cleaned)
+	if len(runes) > 80 {
+		return strings.TrimSpace(string(runes[:80]))
+	}
+	return cleaned
+}
+
 func splitChunks(text, filename string, page int, fallbackSection string, chunkSize, overlap int) []ChunkOutput {
 	if chunkSize <= 0 {
 		chunkSize = 1000
@@ -129,10 +138,10 @@ func splitChunks(text, filename string, page int, fallbackSection string, chunkS
 		page = 1
 	}
 
-	section := strings.TrimSpace(fallbackSection)
+	section := sanitizeSection(fallbackSection)
 	if section == "" {
 		if m := headingRe.FindStringSubmatch(text); len(m) > 1 {
-			section = strings.TrimSpace(m[1])
+			section = sanitizeSection(m[1])
 		}
 	}
 	if section == "" {
@@ -160,7 +169,9 @@ func splitChunks(text, filename string, page int, fallbackSection string, chunkS
 		piece := strings.TrimSpace(string(runes[start:end]))
 		if piece != "" {
 			if m := headingRe.FindAllStringSubmatch(piece, -1); len(m) > 0 {
-				section = strings.TrimSpace(m[len(m)-1][1])
+				if nextSec := sanitizeSection(m[len(m)-1][1]); nextSec != "" {
+					section = nextSec
+				}
 			}
 			header := fmt.Sprintf("[Document: %s | Page: %d | Section: %s]", filename, page, section)
 			chunks = append(chunks, ChunkOutput{

@@ -2675,3 +2675,49 @@ test("48. Loop Sweep 32: withDocumentLocks deadlock-free cleanup, pgvector NUL b
   assert.ok(connAdapterPos > 0 && connRunPos > connAdapterPos);
 });
 
+test("49. Loop Sweep 33: Slack out-of-range ts guard, Redis zset/empty guard, and unique tmp state files", async () => {
+  const slackSrc = fs.readFileSync("lib/connectors/work.ts", "utf8");
+  assert.ok(slackSrc.includes("!Number.isNaN(dt.getTime())"));
+  const dt = new Date(1e20 * 1000);
+  assert.equal(Number.isNaN(dt.getTime()), true);
+
+  const nosqlSrc = fs.readFileSync("lib/connectors/nosql-search.ts", "utf8");
+  assert.ok(nosqlSrc.includes('type === "zset"') && nosqlSrc.includes("client.zrange"));
+  assert.ok(nosqlSrc.includes("if (lines.length === 0)"));
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ragchat-sweep33-"));
+  const prevDir = process.env.RAGCHAT_STATE_DIR;
+  process.env.RAGCHAT_STATE_DIR = tmpDir;
+  try {
+    graphRag.indexGraphFromDocs(
+      [new Document({ pageContent: "AlphaService connects to BetaDB.", metadata: { filename: "arch.md", tenantId: "t-s33" } })],
+      "t-s33",
+      "chroma:rag-chat"
+    );
+    const adapter = {
+      provider: "chroma",
+      async indexDocuments() {},
+      async similaritySearchWithScore() { return []; },
+      async getAllByFilenames() { return []; },
+      async listDocuments() { return []; },
+      async deleteByFilename() {},
+      async healthCheck() { return true; },
+    };
+    const delta = jobs.checkDeltaHash("t-s33", "arch.md", "AlphaService connects to BetaDB.", adapter, {
+      storeIndex: "rag-chat",
+      allowedRoles: ["member"],
+      enablePiiRedaction: false,
+    });
+    jobs.commitContentHashes("t-s33", [{ filename: "arch.md", hash: delta.hash, storeKey: delta.storeKey }]);
+
+    const files = fs.readdirSync(tmpDir);
+    assert.ok(files.includes("graph-edges.json"));
+    assert.ok(files.includes("content-hashes.json"));
+    assert.equal(files.some((f) => f.endsWith(".tmp")), false);
+  } finally {
+    if (prevDir === undefined) delete process.env.RAGCHAT_STATE_DIR;
+    else process.env.RAGCHAT_STATE_DIR = prevDir;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

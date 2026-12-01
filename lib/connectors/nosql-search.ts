@@ -317,6 +317,9 @@ export async function fetchRedisDbConnector(input: ConnectorPayload): Promise<Co
       } else if (type === "set") {
         const [, members] = await client.sscan(key, "0", "COUNT", 20);
         line = `${key} (set): ${JSON.stringify(members.slice(0, 20)).slice(0, MAX_REDIS_KEY_CHARS)}`;
+      } else if (type === "zset") {
+        const entries = await client.zrange(key, 0, 19, "WITHSCORES");
+        line = `${key} (zset): ${JSON.stringify(entries).slice(0, MAX_REDIS_KEY_CHARS)}`;
       }
       if (!line) continue;
       if (totalChars + line.length + 1 > MAX_REDIS_TOTAL_CHARS) {
@@ -325,6 +328,10 @@ export async function fetchRedisDbConnector(input: ConnectorPayload): Promise<Co
       }
       lines.push(line);
       totalChars += line.length + 1;
+    }
+
+    if (lines.length === 0) {
+      throw new Error(`No readable Redis values found for pattern "${pattern}"`);
     }
 
     return [{

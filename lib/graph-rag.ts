@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Document } from "@langchain/core/documents";
@@ -55,16 +56,20 @@ function ensureGraphHydrated(): void {
 function persistGraphState(): void {
   const dir = process.env.RAGCHAT_STATE_DIR?.trim();
   if (!dir) return;
+  const file = path.join(dir, "graph-edges.json");
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   try {
     fs.mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, "graph-edges.json");
-    const tmp = `${file}.tmp`;
     const serialized: Record<string, GraphEdge[]> = {};
     for (const [tenant, edges] of graphStore.entries()) serialized[tenant] = edges;
     fs.writeFileSync(tmp, JSON.stringify(serialized), "utf8");
     fs.renameSync(tmp, file);
   } catch {
-    // Best-effort persistence; continue in RAM if filesystem is read-only
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {
+      // Ignore cleanup errors
+    }
   }
 }
 

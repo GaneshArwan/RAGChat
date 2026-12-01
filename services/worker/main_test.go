@@ -251,3 +251,22 @@ func TestBM25FiltersQuestionStopwords(t *testing.T) {
 		t.Fatalf("expected only 'real' hit after filtering stopwords, got %+v", hits)
 	}
 }
+
+func TestSplitChunksSanitizesMultilineAndLongSection(t *testing.T) {
+	longSection := "Auth\r\nFlow " + strings.Repeat("X", 100)
+	chunks := splitChunks("Body content for section check.", "doc.md", 1, longSection, 500, 50)
+	if len(chunks) != 1 {
+		t.Fatalf("expected 1 chunk, got %d", len(chunks))
+	}
+	ch := chunks[0]
+	if strings.ContainsAny(ch.Section, "\r\n") {
+		t.Fatalf("section must not contain newlines: %q", ch.Section)
+	}
+	if len([]rune(ch.Section)) > 80 {
+		t.Fatalf("section exceeds 80 runes: %d", len([]rune(ch.Section)))
+	}
+	firstLine := strings.SplitN(ch.PageContent, "\n", 2)[0]
+	if !strings.HasSuffix(firstLine, "]") {
+		t.Fatalf("header first line malformed: %q", firstLine)
+	}
+}
