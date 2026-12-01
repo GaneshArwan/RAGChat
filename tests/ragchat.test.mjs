@@ -2347,3 +2347,59 @@ test("loop sweep 29: GraphRAG header stripping, dedupe, LRU/empty-scope cleanup,
   releaseHeld();
   await new Promise((r) => setTimeout(r, 50));
 });
+
+test("loop sweep 30: bracketed/PII GraphRAG headers, multiline section normalization, and Chroma cross-tenant collision guard", async () => {
+  // 1. Bracketed and PII-redacted Section headers must still be stripped from GraphRAG triples
+  const { chunks: hrChunks } = await chunking.chunkDocumentsWithContext(
+    [new Document({ pageContent: "## Owner alice@example.com\nBillingService uses StripeVault." })],
+    "hr.md",
+    { tenantId: "tenant-sweep30", enablePiiRedaction: true }
+  );
+  const { chunks: guideChunks } = await chunking.chunkDocumentsWithContext(
+    [new Document({ pageContent: "## [API] Auth Service\nAuthService depends on RedisCache." })],
+    "guide.md",
+    { tenantId: "tenant-sweep30" }
+  );
+  graphRag.indexGraphFromDocs([...hrChunks, ...guideChunks], "tenant-sweep30", "chroma:rag-chat");
+
+  const billingHits = graphRag.queryGraphContext("BillingService", "tenant-sweep30", ["hr.md"], 10, ["member"], "chroma:rag-chat");
+  assert.equal(billingHits.edges.length, 1);
+  assert.equal(billingHits.edges[0].source, "BillingService");
+  assert.equal(billingHits.edges[0].target, "StripeVault");
+
+  const authHits = graphRag.queryGraphContext("AuthService", "tenant-sweep30", ["guide.md"], 10, ["member"], "chroma:rag-chat");
+  assert.equal(authHits.edges.length, 1);
+  assert.equal(authHits.edges[0].source, "AuthService");
+  assert.equal(authHits.edges[0].target, "RedisCache");
+
+  const bogusHeaderHits = graphRag.queryGraphContext("Document Page Section", "tenant-sweep30", ["hr.md", "guide.md"], 10, ["member"], "chroma:rag-chat");
+  assert.equal(bogusHeaderHits.edges.length, 0);
+
+  // 2. Multiline section normalization in chunking & TOON formatting
+  const { chunks: multiSec } = await chunking.chunkDocumentsWithContext(
+    [new Document({ pageContent: "ServiceA calls ServiceB.", metadata: { section: "Header\nLine2\r\nLine3" } })],
+    "multi.md",
+    { tenantId: "tenant-sweep30" }
+  );
+  assert.equal(multiSec[0].metadata.section, "Header Line2 Line3");
+  const toonOut = ragPipeline.formatNumberedContext(
+    [new Document({ pageContent: "Body", metadata: { filename: "multi.md", page: 1, section: "A\nB" } })],
+    "toon"
+  );
+  assert.equal(toonOut.split("\n").length, 2);
+  assert.ok(toonOut.includes("A B"));
+
+  // 3. Cross-tenant Chroma collection name collision guard
+  const chromaRe = /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,61}[a-zA-Z0-9]$/;
+  for (const [base, tenant] of [
+    ["docs", "prod"],
+    ["rag-chat", "a"],
+  ]) {
+    const victimCol = vectorStore.formatChromaCollectionName(base, tenant);
+    const attackerCol = vectorStore.formatChromaCollectionName(victimCol, "default");
+    assert.match(victimCol, chromaRe);
+    assert.match(attackerCol, chromaRe);
+    assert.notEqual(attackerCol, victimCol);
+    assert.equal(attackerCol.includes("__"), false);
+  }
+});

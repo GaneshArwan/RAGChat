@@ -46,12 +46,14 @@ export function formatChromaCollectionName(baseCollection: string, tenantId?: st
   if (
     /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,22}[a-zA-Z0-9]$/.test(rawBase) &&
     !rawBase.includes("..") &&
+    !rawBase.includes("__") &&
     !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(rawBase)
   ) {
     base = rawBase;
   } else {
     const prefix = rawBase
       .replace(/[^a-zA-Z0-9_-]/g, "_")
+      .replace(/_{2,}/g, "_")
       .replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, "")
       .slice(0, 14)
       .replace(/[^a-zA-Z0-9]+$/, "") || "idx";

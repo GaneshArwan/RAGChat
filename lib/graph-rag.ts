@@ -133,7 +133,7 @@ export function extractGraphTriples(
 ): GraphEdge[] {
   const edges: GraphEdge[] = [];
   const edgeKeys = new Set<string>();
-  const cleanedText = text.replace(/^\[Document:\s[^\]]*\](?:\r?\n|$)/gim, "");
+  const cleanedText = text.replace(/^\[Document:\s[^\r\n]*\](?:\r?\n|$)/gim, "");
   const sentences = cleanedText
     .split(/\r?\n+|(?<=[.!?])\s+/)
     .map((s) => s.trim())

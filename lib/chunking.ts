@@ -55,13 +55,15 @@ export async function chunkDocumentsWithContext(
       sourceType,
     };
     if (doc.metadata?.section) {
-      let sectionVal = String(doc.metadata.section);
+      let sectionVal = String(doc.metadata.section).replace(/[\r\n]+/g, " ").trim();
       if (options.enablePiiRedaction) {
         const secRes = redactPii(sectionVal);
         sectionVal = secRes.text;
         totalRedactions += secRes.redactions;
       }
-      safeMetadata.section = sectionVal.slice(0, 80);
+      if (sectionVal) {
+        safeMetadata.section = sectionVal.slice(0, 80);
+      }
     }
     if (doc.metadata?.loc) {
       safeMetadata.loc = typeof doc.metadata.loc === "string"

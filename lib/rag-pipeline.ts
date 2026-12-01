@@ -359,7 +359,7 @@ export function formatNumberedContext(docs: Document[], format: "json" | "toon")
     .map((d, idx) => {
       const filename = d.metadata?.filename || "unknown";
       const page = d.metadata?.page || "N/A";
-      const section = d.metadata?.section || "-";
+      const section = String(d.metadata?.section || "-").replace(/[\r\n]+/g, " ").trim() || "-";
       const content = clean(d.pageContent).replace(/\n/g, " ");
       return `  [${idx + 1}], ${filename}, ${page}, ${section}, ${content}`;
     })
@@ -448,8 +448,8 @@ export async function executeRetrievalPipeline(params: {
 
   if (useAgentic) {
     subQueries = await decomposeQuery(rawQuery, messages, config);
-    standaloneQuery = subQueries.length === 1 ? subQueries[0] : rawQuery;
-    wasRewritten = subQueries.length > 1 || (subQueries[0]?.toLowerCase() ?? "") !== rawQuery.toLowerCase();
+    standaloneQuery = subQueries.length > 0 ? subQueries.join("; ") : rawQuery;
+    wasRewritten = subQueries.length > 1 || standaloneQuery.toLowerCase() !== rawQuery.toLowerCase();
   } else if (useRewrite) {
     const rw = await rewriteAndExpandQuery(messages, config);
     subQueries = rw.queries;
@@ -498,7 +498,8 @@ export async function executeRetrievalPipeline(params: {
   if (useAgentic) {
     const hop1Text = rankedLists.flat().map(d => d.pageContent).join(" ");
     const hop1Tokens = new Set(tokenize(hop1Text));
-    const missingTerms = tokenize(rawQuery).filter(t => t.length > 3 && !hop1Tokens.has(t));
+    const targetTerms = Array.from(new Set(tokenize(subQueries.join(" ") || rawQuery)));
+    const missingTerms = targetTerms.filter(t => t.length > 3 && !hop1Tokens.has(t));
     if (missingTerms.length > 0) {
       hops = 2;
       const correctiveQuery = missingTerms.slice(0, 6).join(" ");
