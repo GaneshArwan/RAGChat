@@ -11,7 +11,7 @@ import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { getEmbeddings } from "@/lib/embeddings";
 import { clampWriteRoles, getProtectedFilenames, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
-import { buildGroupDeltaContent, checkDeltaHash, commitContentHashes, computeStoreKey, prepareStaleCleanup } from "@/lib/jobs";
+import { buildGroupDeltaContent, checkDeltaHash, commitContentHashes, computeStoreKey, prepareStaleCleanup, withDocumentLocks } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const MAX_CHUNKS_PER_BATCH = 2000;
@@ -92,50 +92,54 @@ export async function POST(req: Request) {
       }
     }
 
-    for (const [sourceName, groupDocs] of groupedDocs.entries()) {
-      const delta = checkDeltaHash(tenantId, sourceName, buildGroupDeltaContent(groupDocs), adapter, {
-        storeIndex: config.vectorStoreIndex,
-        storeUrl: config.vectorStoreUrl,
-        allowedRoles: roles,
-        enablePiiRedaction: !!config.enablePiiRedaction,
-      });
-      if (!delta.changed) {
-        unchangedFiles.push(sourceName);
-        indexedFiles.push(sourceName);
-        continue;
-      }
-
-      const { chunks, redactions } = await chunkDocumentsWithContext(groupDocs, sourceName, {
-        tenantId,
-        allowedRoles: roles,
-        enablePiiRedaction: !!config.enablePiiRedaction,
-        sourceType: connector.type,
-      });
-      totalRedactions += redactions;
-      if (chunks.length > 0) {
-        if (allChunks.length + chunks.length > MAX_CHUNKS_PER_BATCH) {
-          return NextResponse.json({ error: `Connector sync exceeds ${MAX_CHUNKS_PER_BATCH} chunk limit` }, { status: 413 });
+    const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
+    const lockResult = await withDocumentLocks(tenantId, storeKey, Array.from(groupedDocs.keys()), async () => {
+      for (const [sourceName, groupDocs] of groupedDocs.entries()) {
+        const delta = checkDeltaHash(tenantId, sourceName, buildGroupDeltaContent(groupDocs), adapter, {
+          storeIndex: config.vectorStoreIndex,
+          storeUrl: config.vectorStoreUrl,
+          allowedRoles: roles,
+          enablePiiRedaction: !!config.enablePiiRedaction,
+        });
+        if (!delta.changed) {
+          unchangedFiles.push(sourceName);
+          indexedFiles.push(sourceName);
+          continue;
         }
-        allChunks.push(...chunks);
-        indexedFiles.push(sourceName);
-        pendingHashes.push({ filename: sourceName, hash: delta.hash, storeKey: delta.storeKey, hadExisting: delta.hadExisting });
-      }
-    }
 
-    if (allChunks.length === 0 && unchangedFiles.length === 0) {
-      return NextResponse.json({ error: "Connector returned no indexable chunks" }, { status: 400 });
-    }
-
-    if (allChunks.length > 0) {
-      getEmbeddings(config);
-      const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
-      for (const p of pendingHashes) {
-        await prepareStaleCleanup(tenantId, p.filename, adapter, p.storeKey, p.hadExisting);
+        const { chunks, redactions } = await chunkDocumentsWithContext(groupDocs, sourceName, {
+          tenantId,
+          allowedRoles: roles,
+          enablePiiRedaction: !!config.enablePiiRedaction,
+          sourceType: connector.type,
+        });
+        totalRedactions += redactions;
+        if (chunks.length > 0) {
+          if (allChunks.length + chunks.length > MAX_CHUNKS_PER_BATCH) {
+            return NextResponse.json({ error: `Connector sync exceeds ${MAX_CHUNKS_PER_BATCH} chunk limit` }, { status: 413 });
+          }
+          allChunks.push(...chunks);
+          indexedFiles.push(sourceName);
+          pendingHashes.push({ filename: sourceName, hash: delta.hash, storeKey: delta.storeKey, hadExisting: delta.hadExisting });
+        }
       }
-      await adapter.indexDocuments(allChunks);
-      indexGraphFromDocs(allChunks, tenantId, storeKey);
-      commitContentHashes(tenantId, pendingHashes);
-    }
+
+      if (allChunks.length === 0 && unchangedFiles.length === 0) {
+        return NextResponse.json({ error: "Connector returned no indexable chunks" }, { status: 400 });
+      }
+
+      if (allChunks.length > 0) {
+        getEmbeddings(config);
+        for (const p of pendingHashes) {
+          await prepareStaleCleanup(tenantId, p.filename, adapter, p.storeKey, p.hadExisting);
+        }
+        await adapter.indexDocuments(allChunks);
+        indexGraphFromDocs(allChunks, tenantId, storeKey);
+        commitContentHashes(tenantId, pendingHashes);
+      }
+      return null;
+    });
+    if (lockResult) return lockResult;
 
     if (shouldRecordAudit(config.enableAuditLog, auth.authMode)) {
       recordAuditEvent({

@@ -9,7 +9,7 @@ import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
 import { getEmbeddings } from "@/lib/embeddings";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
-import { buildGroupDeltaContent, checkDeltaHash, commitContentHashes, computeStoreKey, enqueueIngestJob, prepareStaleCleanup } from "@/lib/jobs";
+import { buildGroupDeltaContent, checkDeltaHash, commitContentHashes, computeStoreKey, enqueueIngestJob, prepareStaleCleanup, withDocumentLocks } from "@/lib/jobs";
 import { getProtectedFilenames, recordAuditEvent } from "@/lib/security";
 import { sanitizeConnectorSourceName } from "@/lib/connectors/types";
 
@@ -259,43 +259,45 @@ export async function POST(
         }
       }
 
-      for (const [filename, groupDocs] of groupedWebhookDocs.entries()) {
-        const delta = checkDeltaHash(tenantId, filename, buildGroupDeltaContent(groupDocs), adapter, {
-          storeIndex: config.vectorStoreIndex,
-          storeUrl: config.vectorStoreUrl,
-          allowedRoles: roles,
-          enablePiiRedaction: !!config.enablePiiRedaction,
-        });
-        if (!delta.changed) {
-          skippedUnchanged.push(filename);
-          continue;
-        }
-        const { chunks, redactions } = await chunkDocumentsWithContext(
-          groupDocs,
-          filename,
-          { tenantId, allowedRoles: roles, enablePiiRedaction: !!config.enablePiiRedaction, sourceType: `webhook:${provider}` }
-        );
-        totalRedactions += redactions;
-        if (chunks.length > 0) {
-          if (allChunks.length + chunks.length > MAX_CHUNKS_PER_BATCH) {
-            throw new Error(`Webhook batch exceeds ${MAX_CHUNKS_PER_BATCH} chunk limit`);
+      const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
+      await withDocumentLocks(tenantId, storeKey, Array.from(groupedWebhookDocs.keys()), async () => {
+        for (const [filename, groupDocs] of groupedWebhookDocs.entries()) {
+          const delta = checkDeltaHash(tenantId, filename, buildGroupDeltaContent(groupDocs), adapter, {
+            storeIndex: config.vectorStoreIndex,
+            storeUrl: config.vectorStoreUrl,
+            allowedRoles: roles,
+            enablePiiRedaction: !!config.enablePiiRedaction,
+          });
+          if (!delta.changed) {
+            skippedUnchanged.push(filename);
+            continue;
           }
-          allChunks.push(...chunks);
-          indexedFiles.push(filename);
-          pendingHashes.push({ filename, hash: delta.hash, storeKey: delta.storeKey, hadExisting: delta.hadExisting });
+          const { chunks, redactions } = await chunkDocumentsWithContext(
+            groupDocs,
+            filename,
+            { tenantId, allowedRoles: roles, enablePiiRedaction: !!config.enablePiiRedaction, sourceType: `webhook:${provider}` }
+          );
+          totalRedactions += redactions;
+          if (chunks.length > 0) {
+            if (allChunks.length + chunks.length > MAX_CHUNKS_PER_BATCH) {
+              throw new Error(`Webhook batch exceeds ${MAX_CHUNKS_PER_BATCH} chunk limit`);
+            }
+            allChunks.push(...chunks);
+            indexedFiles.push(filename);
+            pendingHashes.push({ filename, hash: delta.hash, storeKey: delta.storeKey, hadExisting: delta.hadExisting });
+          }
         }
-      }
 
-      if (allChunks.length > 0) {
-        getEmbeddings(config);
-        const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
-        for (const p of pendingHashes) {
-          await prepareStaleCleanup(tenantId, p.filename, adapter, p.storeKey, p.hadExisting);
+        if (allChunks.length > 0) {
+          getEmbeddings(config);
+          for (const p of pendingHashes) {
+            await prepareStaleCleanup(tenantId, p.filename, adapter, p.storeKey, p.hadExisting);
+          }
+          await adapter.indexDocuments(allChunks);
+          indexGraphFromDocs(allChunks, tenantId, storeKey);
+          commitContentHashes(tenantId, pendingHashes);
         }
-        await adapter.indexDocuments(allChunks);
-        indexGraphFromDocs(allChunks, tenantId, storeKey);
-        commitContentHashes(tenantId, pendingHashes);
-      }
+      });
 
       recordAuditEvent({
         action: "ingest",

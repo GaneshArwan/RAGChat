@@ -283,11 +283,17 @@ export async function POST(req: Request) {
             console.log(`[Chat] Initializing LLM provider: ${config.provider}`);
             const model = getModelProvider(config);
 
+            let streamErrored = false;
             const result = streamText({
               model,
               ...(systemPrompt !== undefined ? { system: systemPrompt } : {}),
               messages,
               ...(providerOptions ? { providerOptions } : {}),
+              abortSignal: req.signal,
+              onError: ({ error }) => {
+                streamErrored = true;
+                console.error("[Chat] Stream error:", sanitizeLog((error as any)?.message || "Internal generation error"));
+              },
               onFinish: ({ text }) => {
                 const groundedness = computeGroundedness(text, fullSources);
                 writer.write({ type: 'data-custom', data: { type: 'groundedness', groundedness } });
@@ -310,8 +316,18 @@ export async function POST(req: Request) {
               },
             });
 
-            writer.merge(result.toUIMessageStream({ sendStart: false }) as any);
-            await result.text;
+            writer.merge(
+              result.toUIMessageStream({
+                sendStart: false,
+                onError: (err) => {
+                  streamErrored = true;
+                  return sanitizeLog((err as any)?.message || "Internal generation error");
+                },
+              }) as any
+            );
+            await Promise.resolve(result.text).catch((err) => {
+              if (!streamErrored) throw err;
+            });
           } catch (innerError: any) {
             const cleanMessage = sanitizeLog(innerError.message || "Internal generation error");
             console.error("[Chat] Stream execution error:", cleanMessage);

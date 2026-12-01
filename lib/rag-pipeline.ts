@@ -234,6 +234,8 @@ export async function rerankDocuments(
       const customKey =
         config.rerankKeySource === "custom"
           ? (config.rerankApiKey?.trim() || "")
+          : config.rerankApiKey?.trim()
+          ? config.rerankApiKey.trim()
           : config.rerankKeySource === "embedding"
           ? ((config.embeddingProvider || config.provider) === "custom"
               ? (config.embeddingKeySource === "custom"

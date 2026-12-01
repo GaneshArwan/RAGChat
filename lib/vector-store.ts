@@ -43,7 +43,11 @@ export function formatChromaCollectionName(baseCollection: string, tenantId?: st
   const t = tenantId?.trim() || "default";
   const rawBase = baseCollection.trim() || "rag-chat";
   let base: string;
-  if (/^[a-zA-Z0-9][a-zA-Z0-9._-]{1,22}[a-zA-Z0-9]$/.test(rawBase)) {
+  if (
+    /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,22}[a-zA-Z0-9]$/.test(rawBase) &&
+    !rawBase.includes("..") &&
+    !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(rawBase)
+  ) {
     base = rawBase;
   } else {
     const prefix = rawBase

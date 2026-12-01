@@ -94,10 +94,52 @@ export function computeContentHash(content: string): string {
 export function buildGroupDeltaContent(
   docs: Array<{ pageContent: string; metadata?: Record<string, any> }>
 ): string {
-  if (docs.length === 1) return docs[0].pageContent;
   return docs
-    .map((d) => `${d.metadata?.pageNumber ?? d.metadata?.page ?? 1}\0${d.metadata?.section ?? ""}\0${d.pageContent}`)
+    .map((d) => `${d.metadata?.loc?.pageNumber ?? d.metadata?.pageNumber ?? d.metadata?.page ?? 1}\0${d.metadata?.section ?? ""}\0${d.pageContent}`)
     .join("\n\0\n");
+}
+
+const gDocLocks = globalThis as unknown as {
+  __ragchatDocLocks?: Map<string, Promise<void>>;
+};
+const documentLockChains: Map<string, Promise<void>> =
+  gDocLocks.__ragchatDocLocks || (gDocLocks.__ragchatDocLocks = new Map());
+
+export async function withDocumentLocks<T>(
+  tenantId: string,
+  storeKey: string,
+  filenames: string[],
+  fn: () => Promise<T>
+): Promise<T> {
+  const sortedNames = Array.from(new Set(filenames)).sort();
+  if (sortedNames.length === 0) return fn();
+
+  const releases: Array<() => void> = [];
+  for (const name of sortedNames) {
+    const lockKey = `${tenantId}::${storeKey}::${name}`;
+    const prev = documentLockChains.get(lockKey) || Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => next, () => next);
+    documentLockChains.set(lockKey, tail);
+    await prev.catch(() => {});
+    releases.push(() => {
+      release();
+      if (documentLockChains.get(lockKey) === tail) {
+        documentLockChains.delete(lockKey);
+      }
+    });
+  }
+
+  try {
+    return await fn();
+  } finally {
+    for (let i = releases.length - 1; i >= 0; i--) {
+      releases[i]();
+    }
+  }
 }
 
 function makeHashKey(tenantId: string, filename: string, storeKey?: string): string {

@@ -29,7 +29,7 @@ export function getModelProvider(config: AppConfig) {
         apiKey: apiKey || "local",
         baseURL,
         fetch: (url, init) => safeFetchBounded(String(url), init, 30000, 10 * 1024 * 1024),
-      })(config.modelId);
+      }).chat(config.modelId);
     }
     default:
       throw new Error(`Unsupported provider: ${config.provider}`);

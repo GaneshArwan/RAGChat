@@ -1843,3 +1843,124 @@ test("loop sweep 24: chat sendStart:false, deduplicateConnectorDocs, ClickHouse 
   assert.equal(k2.text, "API key: [REDACTED_KEY]");
   assert.equal(p1.text, "Phone: [REDACTED_PHONE]");
 });
+
+test("loop sweep 25: custom .chat() endpoint, edit-stable deduplicateConnectorDocs, headless keys, withDocumentLocks serialization, quoted/extended SQL funcs, Chroma .. / IPv4 names, single-doc metadata delta hash", async () => {
+  const customModel = models.getModelProvider({
+    provider: "custom",
+    modelId: "llama3",
+    baseUrl: "http://127.0.0.1:11434/v1",
+  });
+  assert.equal(customModel.constructor?.name, "OpenAIChatLanguageModel");
+  assert.equal(customModel.modelId, "llama3");
+
+  const dedupV1 = connectorTypes.deduplicateConnectorDocs([
+    { sourceName: "notes.txt", content: "version 1 body", metadata: { source: "gdrive://file-aaa" } },
+    { sourceName: "notes.txt", content: "other file", metadata: { source: "gdrive://file-bbb" } },
+  ]);
+  const dedupV2 = connectorTypes.deduplicateConnectorDocs([
+    { sourceName: "notes.txt", content: "version 2 edited body", metadata: { source: "gdrive://file-aaa" } },
+    { sourceName: "notes.txt", content: "other file", metadata: { source: "gdrive://file-bbb" } },
+  ]);
+  assert.equal(dedupV1[0].sourceName, dedupV2[0].sourceName);
+  assert.notEqual(dedupV1[0].sourceName, dedupV1[1].sourceName);
+
+  const emb = embeddings.getEmbeddings({
+    provider: "anthropic",
+    apiKey: "sk-ant-test",
+    modelId: "claude-sonnet-4-5",
+    embeddingProvider: "openai",
+    embeddingModelId: "text-embedding-3-small",
+    embeddingApiKey: "sk-openai-explicit",
+  });
+  assert.ok(emb);
+  assert.throws(
+    () => embeddings.getEmbeddings({
+      provider: "anthropic",
+      apiKey: "sk-ant-test",
+      modelId: "claude-sonnet-4-5",
+      embeddingProvider: "openai",
+    }),
+    /Dedicated embedding API key is required/
+  );
+
+  let seenCustomRerankAuth = "";
+  const rerankSrv = http.createServer((req, res) => {
+    seenCustomRerankAuth = String(req.headers.authorization || "");
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ results: [{ index: 1 }, { index: 0 }] }));
+  });
+  await new Promise((resolve) => rerankSrv.listen(0, "127.0.0.1", resolve));
+  const rerankAddr = rerankSrv.address();
+  const rerankPort = typeof rerankAddr === "object" && rerankAddr ? rerankAddr.port : 0;
+  try {
+    const rr = await ragPipeline.rerankDocuments(
+      "q",
+      [
+        new Document({ pageContent: "d1", metadata: { filename: "a.txt", page: 1 } }),
+        new Document({ pageContent: "d2", metadata: { filename: "b.txt", page: 1 } }),
+      ],
+      {
+        provider: "openai",
+        apiKey: "sk-main",
+        modelId: "gpt-4o-mini",
+        useReranking: true,
+        rerankProvider: "custom",
+        rerankApiKey: "rk-headless-secret",
+      },
+      "rk-headless-secret",
+      `http://127.0.0.1:${rerankPort}/rerank`,
+      2
+    );
+    assert.equal(rr.reranked, true);
+    assert.equal(seenCustomRerankAuth, "Bearer rk-headless-secret");
+  } finally {
+    await connectorTypes.closeSafeDispatcher();
+    await new Promise((resolve) => rerankSrv.close(resolve));
+  }
+
+  const events = [];
+  await Promise.all([
+    jobs.withDocumentLocks("t1", "chroma:rag-chat", ["doc.md"], async () => {
+      events.push("start1");
+      await new Promise((r) => setTimeout(r, 20));
+      events.push("end1");
+    }),
+    jobs.withDocumentLocks("t1", "chroma:rag-chat", ["doc.md"], async () => {
+      events.push("start2");
+      events.push("end2");
+    }),
+  ]);
+  assert.deepEqual(events, ["start1", "end1", "start2", "end2"]);
+
+  for (const q of [
+    "SELECT * FROM `read_files`('s3://bucket/secret')",
+    "SELECT http_request(conn => 'prod', method => 'POST')",
+    "SELECT * FROM deltaLakeS3('https://169.254.169.254/')",
+    "SELECT * FROM icebergS3Cluster('c', 'https://169.254.169.254/')",
+    "SELECT * FROM paimon('https://169.254.169.254/')",
+    "SELECT SYSTEM$SEND_EMAIL('n', 'a@b.com', 's', 'b')",
+    "SELECT pg_sleep_for('30 seconds')",
+  ]) {
+    assert.throws(() => connectorTypes.assertReadOnlySelect(q), /Disallowed/, `Expected block: ${q}`);
+  }
+
+  const chromaRe = /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,61}[a-zA-Z0-9]$/;
+  for (const [base, tenant] of [
+    ["a..b", "default"],
+    ["my..index", "acme"],
+    ["192.168.1.1", "default"],
+  ]) {
+    const col = vectorStore.formatChromaCollectionName(base, tenant);
+    assert.match(col, chromaRe);
+    assert.equal(col.includes(".."), false);
+    assert.equal(/^\d{1,3}(?:\.\d{1,3}){3}$/.test(col), false);
+  }
+
+  const dA = jobs.buildGroupDeltaContent([
+    { pageContent: "Rotate keys", metadata: { loc: { pageNumber: 1 }, section: "Draft" } },
+  ]);
+  const dB = jobs.buildGroupDeltaContent([
+    { pageContent: "Rotate keys", metadata: { loc: { pageNumber: 4 }, section: "Production" } },
+  ]);
+  assert.notEqual(dA, dB);
+});

@@ -11,7 +11,7 @@ import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { getEmbeddings } from "@/lib/embeddings";
 import { checkBearerAuth, clampWriteRoles, getProtectedFilenames, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
-import { buildGroupDeltaContent, checkDeltaHash, commitContentHashes, computeStoreKey, prepareStaleCleanup } from "@/lib/jobs";
+import { buildGroupDeltaContent, checkDeltaHash, commitContentHashes, computeStoreKey, prepareStaleCleanup, withDocumentLocks } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const MAX_CHUNKS_PER_BATCH = 2000;
@@ -113,48 +113,52 @@ export async function POST(req: Request) {
       }
     }
 
-    for (const [filename, group] of groupedItems.entries()) {
-      const delta = checkDeltaHash(tenantId, filename, buildGroupDeltaContent(group.docs), adapter, {
-        storeIndex: config.vectorStoreIndex,
-        storeUrl: config.vectorStoreUrl,
-        allowedRoles: roles,
-        enablePiiRedaction: !!config.enablePiiRedaction,
-      });
-      if (!delta.changed) {
-        unchangedFiles.push(filename);
-        indexedFiles.push(filename);
-        continue;
-      }
-      const { chunks, redactions } = await chunkDocumentsWithContext(
-        group.docs,
-        filename,
-        { tenantId, allowedRoles: roles, enablePiiRedaction: !!config.enablePiiRedaction, sourceType: group.sourceType }
-      );
-      totalRedactions += redactions;
-      if (chunks.length > 0) {
-        if (allChunks.length + chunks.length > MAX_CHUNKS_PER_BATCH) {
-          return NextResponse.json({ error: `Ingest batch exceeds ${MAX_CHUNKS_PER_BATCH} chunk limit` }, { status: 413 });
+    const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
+    const lockResult = await withDocumentLocks(tenantId, storeKey, Array.from(groupedItems.keys()), async () => {
+      for (const [filename, group] of groupedItems.entries()) {
+        const delta = checkDeltaHash(tenantId, filename, buildGroupDeltaContent(group.docs), adapter, {
+          storeIndex: config.vectorStoreIndex,
+          storeUrl: config.vectorStoreUrl,
+          allowedRoles: roles,
+          enablePiiRedaction: !!config.enablePiiRedaction,
+        });
+        if (!delta.changed) {
+          unchangedFiles.push(filename);
+          indexedFiles.push(filename);
+          continue;
         }
-        allChunks.push(...chunks);
-        indexedFiles.push(filename);
-        pendingHashes.push({ filename, hash: delta.hash, storeKey: delta.storeKey, hadExisting: delta.hadExisting });
+        const { chunks, redactions } = await chunkDocumentsWithContext(
+          group.docs,
+          filename,
+          { tenantId, allowedRoles: roles, enablePiiRedaction: !!config.enablePiiRedaction, sourceType: group.sourceType }
+        );
+        totalRedactions += redactions;
+        if (chunks.length > 0) {
+          if (allChunks.length + chunks.length > MAX_CHUNKS_PER_BATCH) {
+            return NextResponse.json({ error: `Ingest batch exceeds ${MAX_CHUNKS_PER_BATCH} chunk limit` }, { status: 413 });
+          }
+          allChunks.push(...chunks);
+          indexedFiles.push(filename);
+          pendingHashes.push({ filename, hash: delta.hash, storeKey: delta.storeKey, hadExisting: delta.hadExisting });
+        }
       }
-    }
 
-    if (allChunks.length === 0 && unchangedFiles.length === 0) {
-      return NextResponse.json({ error: "No valid chunks produced" }, { status: 400 });
-    }
-
-    if (allChunks.length > 0) {
-      getEmbeddings(config);
-      const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
-      for (const p of pendingHashes) {
-        await prepareStaleCleanup(tenantId, p.filename, adapter, p.storeKey, p.hadExisting);
+      if (allChunks.length === 0 && unchangedFiles.length === 0) {
+        return NextResponse.json({ error: "No valid chunks produced" }, { status: 400 });
       }
-      await adapter.indexDocuments(allChunks);
-      indexGraphFromDocs(allChunks, tenantId, storeKey);
-      commitContentHashes(tenantId, pendingHashes);
-    }
+
+      if (allChunks.length > 0) {
+        getEmbeddings(config);
+        for (const p of pendingHashes) {
+          await prepareStaleCleanup(tenantId, p.filename, adapter, p.storeKey, p.hadExisting);
+        }
+        await adapter.indexDocuments(allChunks);
+        indexGraphFromDocs(allChunks, tenantId, storeKey);
+        commitContentHashes(tenantId, pendingHashes);
+      }
+      return null;
+    });
+    if (lockResult) return lockResult;
 
     if (shouldRecordAudit(config.enableAuditLog, auth.authMode, true)) {
       recordAuditEvent({
