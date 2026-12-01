@@ -11,7 +11,7 @@ import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { getEmbeddings } from "@/lib/embeddings";
 import { clampWriteRoles, getProtectedFilenames, hasDocumentAccess, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
-import { checkDeltaHash, commitContentHashes, computeStoreKey, enqueueIngestJob, getJob, listJobs, prepareStaleCleanup } from "@/lib/jobs";
+import { buildGroupDeltaContent, checkDeltaHash, commitContentHashes, computeStoreKey, enqueueIngestJob, getJob, listJobs, prepareStaleCleanup } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const MAX_CHUNKS_PER_BATCH = 2000;
@@ -131,32 +131,15 @@ export async function POST(req: Request) {
       const pendingHashes: Array<{ filename: string; hash: string; storeKey?: string; hadExisting?: boolean }> = [];
       let totalRedactions = 0;
 
-      const processItem = async (filename: string, content: string, meta: Record<string, any>, sourceType: string) => {
+      const groupedItems = new Map<string, { docs: Document[]; sourceType: string }>();
+      const queueItem = (filename: string, content: string, meta: Record<string, any>, sourceType: string) => {
         if (protectedFiles.has(filename)) return;
-        const delta = checkDeltaHash(tenantId, filename, content, adapter, {
-          storeIndex: config.vectorStoreIndex,
-          storeUrl: config.vectorStoreUrl,
-          allowedRoles: roles,
-          enablePiiRedaction: !!config.enablePiiRedaction,
-        });
-        if (!delta.changed) {
-          skippedUnchanged.push(filename);
-          indexedFiles.push(filename);
-          return;
-        }
-        const { chunks, redactions } = await chunkDocumentsWithContext(
-          [new Document({ pageContent: content, metadata: meta })],
-          filename,
-          { tenantId, allowedRoles: roles, enablePiiRedaction: !!config.enablePiiRedaction, sourceType }
-        );
-        totalRedactions += redactions;
-        if (chunks.length > 0) {
-          if (allChunks.length + chunks.length > MAX_CHUNKS_PER_BATCH) {
-            throw new Error(`Job exceeds ${MAX_CHUNKS_PER_BATCH} chunk limit`);
-          }
-          allChunks.push(...chunks);
-          indexedFiles.push(filename);
-          pendingHashes.push({ filename, hash: delta.hash, storeKey: delta.storeKey, hadExisting: delta.hadExisting });
+        const doc = new Document({ pageContent: content, metadata: meta });
+        const existing = groupedItems.get(filename);
+        if (existing) {
+          existing.docs.push(doc);
+        } else {
+          groupedItems.set(filename, { docs: [doc], sourceType });
         }
       };
 
@@ -164,14 +147,42 @@ export async function POST(req: Request) {
         if (connector) {
           const synced = await runConnector(connector);
           for (const item of synced) {
-            await processItem(item.sourceName, item.content, item.metadata, connector.type);
+            queueItem(item.sourceName, item.content, item.metadata, connector.type);
           }
         }
 
         if (documents) {
           for (const d of documents) {
             if (!isSafeFilename(d.filename)) continue;
-            await processItem(d.filename, d.content, { pageNumber: d.page || 1, section: d.section }, "api");
+            queueItem(d.filename, d.content, { pageNumber: d.page || 1, section: d.section }, "api");
+          }
+        }
+
+        for (const [filename, group] of groupedItems.entries()) {
+          const delta = checkDeltaHash(tenantId, filename, buildGroupDeltaContent(group.docs), adapter, {
+            storeIndex: config.vectorStoreIndex,
+            storeUrl: config.vectorStoreUrl,
+            allowedRoles: roles,
+            enablePiiRedaction: !!config.enablePiiRedaction,
+          });
+          if (!delta.changed) {
+            skippedUnchanged.push(filename);
+            indexedFiles.push(filename);
+            continue;
+          }
+          const { chunks, redactions } = await chunkDocumentsWithContext(
+            group.docs,
+            filename,
+            { tenantId, allowedRoles: roles, enablePiiRedaction: !!config.enablePiiRedaction, sourceType: group.sourceType }
+          );
+          totalRedactions += redactions;
+          if (chunks.length > 0) {
+            if (allChunks.length + chunks.length > MAX_CHUNKS_PER_BATCH) {
+              throw new Error(`Job exceeds ${MAX_CHUNKS_PER_BATCH} chunk limit`);
+            }
+            allChunks.push(...chunks);
+            indexedFiles.push(filename);
+            pendingHashes.push({ filename, hash: delta.hash, storeKey: delta.storeKey, hadExisting: delta.hadExisting });
           }
         }
 

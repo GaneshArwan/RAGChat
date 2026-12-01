@@ -91,6 +91,15 @@ export function computeContentHash(content: string): string {
   return crypto.createHash("sha256").update(content, "utf8").digest("hex");
 }
 
+export function buildGroupDeltaContent(
+  docs: Array<{ pageContent: string; metadata?: Record<string, any> }>
+): string {
+  if (docs.length === 1) return docs[0].pageContent;
+  return docs
+    .map((d) => `${d.metadata?.pageNumber ?? d.metadata?.page ?? 1}\0${d.metadata?.section ?? ""}\0${d.pageContent}`)
+    .join("\n\0\n");
+}
+
 function makeHashKey(tenantId: string, filename: string, storeKey?: string): string {
   return storeKey ? `${tenantId}::${storeKey}::${filename}` : `${tenantId}::${filename}`;
 }

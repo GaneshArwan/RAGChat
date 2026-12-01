@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { ConnectorDocument, ConnectorPayload, decodeXmlEntities, drainResponse, htmlToText, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 function extractLinksFromSitemap(xml: string, maxPages: number): string[] {
@@ -31,7 +32,12 @@ function extractLinksFromHtml(html: string, baseUrl: string, maxPages: number): 
 export async function fetchWebConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   if (!input.url) throw new Error("Web URL is required");
   const maxPages = Math.min(25, input.maxPages || 5);
-  const startUrl = input.url.trim();
+  let startUrl: string;
+  try {
+    startUrl = new URL(input.url.trim()).toString();
+  } catch {
+    throw new Error("Invalid Web URL");
+  }
 
   const initialRes = await safeFetch(startUrl, {
     headers: { "User-Agent": "RAGChat-Enterprise-Crawler/1.0" },
@@ -70,8 +76,12 @@ export async function fetchWebConnector(input: ConnectorPayload): Promise<Connec
       const text = htmlToText(html);
       if (text.length < 40) continue;
 
+      const parsedTarget = new URL(target);
+      const querySuffix = parsedTarget.search
+        ? `_${crypto.createHash("sha256").update(parsedTarget.search, "utf8").digest("hex").slice(0, 8)}`
+        : "";
       docs.push({
-        sourceName: sanitizeConnectorSourceName(`${new URL(target).hostname}_${new URL(target).pathname}.txt`),
+        sourceName: sanitizeConnectorSourceName(`${parsedTarget.hostname}_${parsedTarget.pathname}${querySuffix}.txt`),
         content: `# ${title}\nURL: ${target}\n\n${text.slice(0, 50000)}`,
         metadata: { source: target, section: title.slice(0, 80), page: 1 },
       });

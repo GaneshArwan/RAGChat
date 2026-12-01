@@ -95,10 +95,10 @@ func redactPII(text string) (string, int) {
 		return re.ReplaceAllString(s, mask)
 	}
 	out := replaceCount(emailRe, "[REDACTED_EMAIL]", text)
+	out = replaceCount(apiKeyRe, "[REDACTED_KEY]", out)
 	out = replaceCount(ssnRe, "[REDACTED_SSN]", out)
 	out = replaceCount(ccRe, "[REDACTED_CARD]", out)
 	out = replaceCount(phoneRe, "[REDACTED_PHONE]", out)
-	out = replaceCount(apiKeyRe, "[REDACTED_KEY]", out)
 	return out, count
 }
 

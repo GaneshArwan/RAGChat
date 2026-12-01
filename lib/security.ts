@@ -38,10 +38,10 @@ export function redactPii(text: string): { text: string; redactions: number } {
   if (out.includes("@")) {
     out = replaceCount(out, /(?<![A-Z0-9._%+-])[A-Z0-9._%+-]{1,64}@[A-Z0-9.-]{1,253}\.[A-Z]{2,24}\b/gi, "[REDACTED_EMAIL]");
   }
+  out = replaceCount(out, /(sk-[a-zA-Z0-9_-]{20,})|(AIza[a-zA-Z0-9_-]{35})/g, "[REDACTED_KEY]");
   out = replaceCount(out, /\b\d{3}-\d{2}-\d{4}\b/g, "[REDACTED_SSN]");
   out = replaceCount(out, /\b\d(?:[ -]?\d){12,15}\b/g, "[REDACTED_CARD]");
-  out = replaceCount(out, /(?<!\w)(?:\+?\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/g, "[REDACTED_PHONE]");
-  out = replaceCount(out, /(sk-[a-zA-Z0-9_-]{20,})|(AIza[a-zA-Z0-9_-]{35})/g, "[REDACTED_KEY]");
+  out = replaceCount(out, /(?<!\w)(?:\+\d{1,3}[\s.-])?(?:\(\d{3}\)[\s.-]?|\d{3}[\s.-])\d{3}[\s.-]\d{4}\b/g, "[REDACTED_PHONE]");
 
   return { text: out, redactions };
 }

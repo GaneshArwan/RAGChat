@@ -9,7 +9,7 @@ import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
 import { getEmbeddings } from "@/lib/embeddings";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
-import { checkDeltaHash, commitContentHashes, computeStoreKey, enqueueIngestJob, prepareStaleCleanup } from "@/lib/jobs";
+import { buildGroupDeltaContent, checkDeltaHash, commitContentHashes, computeStoreKey, enqueueIngestJob, prepareStaleCleanup } from "@/lib/jobs";
 import { getProtectedFilenames, recordAuditEvent } from "@/lib/security";
 import { sanitizeConnectorSourceName } from "@/lib/connectors/types";
 
@@ -244,24 +244,35 @@ export async function POST(
       const MAX_CHUNKS_PER_BATCH = 2000;
       let totalRedactions = 0;
 
+      const groupedWebhookDocs = new Map<string, Document[]>();
       for (const item of docsToSync) {
         if (protectedFiles.has(item.filename)) {
           skippedProtected.push(item.filename);
           continue;
         }
-        const delta = checkDeltaHash(tenantId, item.filename, item.content, adapter, {
+        const doc = new Document({ pageContent: item.content, metadata: { pageNumber: 1, section: item.section } });
+        const existing = groupedWebhookDocs.get(item.filename);
+        if (existing) {
+          existing.push(doc);
+        } else {
+          groupedWebhookDocs.set(item.filename, [doc]);
+        }
+      }
+
+      for (const [filename, groupDocs] of groupedWebhookDocs.entries()) {
+        const delta = checkDeltaHash(tenantId, filename, buildGroupDeltaContent(groupDocs), adapter, {
           storeIndex: config.vectorStoreIndex,
           storeUrl: config.vectorStoreUrl,
           allowedRoles: roles,
           enablePiiRedaction: !!config.enablePiiRedaction,
         });
         if (!delta.changed) {
-          skippedUnchanged.push(item.filename);
+          skippedUnchanged.push(filename);
           continue;
         }
         const { chunks, redactions } = await chunkDocumentsWithContext(
-          [new Document({ pageContent: item.content, metadata: { pageNumber: 1, section: item.section } })],
-          item.filename,
+          groupDocs,
+          filename,
           { tenantId, allowedRoles: roles, enablePiiRedaction: !!config.enablePiiRedaction, sourceType: `webhook:${provider}` }
         );
         totalRedactions += redactions;
@@ -270,8 +281,8 @@ export async function POST(
             throw new Error(`Webhook batch exceeds ${MAX_CHUNKS_PER_BATCH} chunk limit`);
           }
           allChunks.push(...chunks);
-          indexedFiles.push(item.filename);
-          pendingHashes.push({ filename: item.filename, hash: delta.hash, storeKey: delta.storeKey, hadExisting: delta.hadExisting });
+          indexedFiles.push(filename);
+          pendingHashes.push({ filename, hash: delta.hash, storeKey: delta.storeKey, hadExisting: delta.hadExisting });
         }
       }
 

@@ -226,3 +226,13 @@ func TestProcessRedactsSectionPII(t *testing.T) {
 		t.Fatalf("pageContent header leaked PII: %s", ch.PageContent)
 	}
 }
+
+func TestRedactPIIApiKeyContainingDigitsNotSplit(t *testing.T) {
+	out, cnt := redactPII("Key1: sk-proj-123-45-6789-supersecretkeyvalue Key2: sk-1234567890123456-supersecretkeyvalue")
+	if cnt != 2 {
+		t.Fatalf("expected 2 redactions, got %d (%s)", cnt, out)
+	}
+	if strings.Contains(out, "supersecret") || strings.Contains(out, "sk-") {
+		t.Fatalf("API key leaked partial characters: %s", out)
+	}
+}

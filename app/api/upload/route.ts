@@ -14,7 +14,7 @@ import { getEmbeddings } from "@/lib/embeddings";
 import { clampWriteRoles, getProtectedFilenames, normalizeRoles, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { getModelProvider } from "@/lib/models";
 import { resolveAuthContext } from "@/lib/auth";
-import { checkDeltaHash, commitContentHashes, computeStoreKey, prepareStaleCleanup } from "@/lib/jobs";
+import { buildGroupDeltaContent, checkDeltaHash, commitContentHashes, computeStoreKey, prepareStaleCleanup } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp"]);
@@ -106,6 +106,7 @@ export async function POST(req: Request) {
     const pendingHashes: Array<{ filename: string; hash: string; storeKey?: string; hadExisting?: boolean }> = [];
     let totalRedactions = 0;
 
+    const groupedUploads = new Map<string, { docs: Document[]; sourceType: string }>();
     for (const file of files) {
       if (!isSafeFilename(file.name)) {
         console.warn(`[Upload] Unsafe filename format: ${sanitizeLog(file.name)}. Skipping.`);
@@ -176,38 +177,47 @@ export async function POST(req: Request) {
         const boundedDocs = combinedContent.length < docs.map(d => d.pageContent).join("\n").length
           ? [new Document({ pageContent: combinedContent, metadata: docs[0]?.metadata || { source: file.name } })]
           : docs;
-        const delta = checkDeltaHash(tenantId, file.name, combinedContent, adapter, {
-          storeIndex: config.vectorStoreIndex,
-          storeUrl: config.vectorStoreUrl,
-          allowedRoles,
-          enablePiiRedaction: !!config.enablePiiRedaction,
-        });
-        if (!delta.changed) {
-          unchangedFiles.push(file.name);
-          indexedFiles.push(file.name);
-          continue;
-        }
-
-        const { chunks, redactions } = await chunkDocumentsWithContext(boundedDocs, file.name, {
-          tenantId,
-          allowedRoles,
-          enablePiiRedaction: !!config.enablePiiRedaction,
-          sourceType: extension || "upload",
-        });
-        totalRedactions += redactions;
-        if (chunks.length > 0) {
-          if (allDocs.length + chunks.length > MAX_CHUNKS_PER_BATCH) {
-            return NextResponse.json({ error: `Batch exceeds ${MAX_CHUNKS_PER_BATCH} chunk limit` }, { status: 413 });
-          }
-          allDocs.push(...chunks);
-          indexedFiles.push(file.name);
-          pendingHashes.push({ filename: file.name, hash: delta.hash, storeKey: delta.storeKey, hadExisting: delta.hadExisting });
+        const existingGroup = groupedUploads.get(file.name);
+        if (existingGroup) {
+          existingGroup.docs.push(...boundedDocs);
         } else {
-          skippedFiles.push(file.name);
+          groupedUploads.set(file.name, { docs: [...boundedDocs], sourceType: extension || "upload" });
         }
       } catch (err: any) {
         console.error(`[Upload] Failed to process ${sanitizeLog(file.name)}:`, sanitizeLog(err.message || "Unknown error"));
         skippedFiles.push(file.name);
+      }
+    }
+
+    for (const [filename, group] of groupedUploads.entries()) {
+      const delta = checkDeltaHash(tenantId, filename, buildGroupDeltaContent(group.docs), adapter, {
+        storeIndex: config.vectorStoreIndex,
+        storeUrl: config.vectorStoreUrl,
+        allowedRoles,
+        enablePiiRedaction: !!config.enablePiiRedaction,
+      });
+      if (!delta.changed) {
+        unchangedFiles.push(filename);
+        indexedFiles.push(filename);
+        continue;
+      }
+
+      const { chunks, redactions } = await chunkDocumentsWithContext(group.docs, filename, {
+        tenantId,
+        allowedRoles,
+        enablePiiRedaction: !!config.enablePiiRedaction,
+        sourceType: group.sourceType,
+      });
+      totalRedactions += redactions;
+      if (chunks.length > 0) {
+        if (allDocs.length + chunks.length > MAX_CHUNKS_PER_BATCH) {
+          return NextResponse.json({ error: `Batch exceeds ${MAX_CHUNKS_PER_BATCH} chunk limit` }, { status: 413 });
+        }
+        allDocs.push(...chunks);
+        indexedFiles.push(filename);
+        pendingHashes.push({ filename, hash: delta.hash, storeKey: delta.storeKey, hadExisting: delta.hadExisting });
+      } else {
+        skippedFiles.push(filename);
       }
     }
 

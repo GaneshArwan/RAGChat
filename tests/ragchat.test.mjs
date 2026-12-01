@@ -6,6 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { Document } from "@langchain/core/documents";
+import { createUIMessageStream, createUIMessageStreamResponse, streamText, DefaultChatTransport } from "ai";
+import { Chat } from "@ai-sdk/react";
 
 const require = createRequire(import.meta.url);
 const validation = require("../.tmp-test/lib/validation.js");
@@ -1754,4 +1756,90 @@ test("loop sweep 23: sanitizeConnectorSourceName always satisfies isSafeFilename
   assert.equal(connectorTypes.sanitizeConnectorSourceName("___"), "connector-doc");
   assert.equal(validation.isSafeFilename("doc\u2028sep.md"), false);
   assert.equal(validation.isSafeFilename("Quarterly Report (2026).pdf"), true);
+});
+
+test("loop sweep 24: chat sendStart:false, deduplicateConnectorDocs, ClickHouse table funcs, Chroma base hash, Unicode htmlToText, and PII key-before-digit order", async () => {
+  const mockModel = {
+    specificationVersion: "v3",
+    provider: "mock",
+    modelId: "mock",
+    supportedUrls: {},
+    async doStream() {
+      return {
+        stream: new ReadableStream({
+          start(c) {
+            c.enqueue({ type: "stream-start", warnings: [] });
+            c.enqueue({ type: "text-start", id: "t1" });
+            c.enqueue({ type: "text-delta", id: "t1", delta: "Hello [1]." });
+            c.enqueue({ type: "text-end", id: "t1" });
+            c.enqueue({
+              type: "finish",
+              finishReason: { unified: "stop", raw: "stop" },
+              usage: { inputTokens: { total: 5 }, outputTokens: { total: 3 } },
+            });
+            c.close();
+          },
+        }),
+      };
+    },
+  };
+  const transport = new DefaultChatTransport({
+    api: "http://mock/api/chat",
+    fetch: async () =>
+      createUIMessageStreamResponse({
+        stream: createUIMessageStream({
+          execute: async ({ writer }) => {
+            writer.write({ type: "data-custom", data: { type: "pipeline", pipeline: { mode: "HYBRID" } } });
+            writer.write({ type: "data-custom", data: { type: "sources", sources: [{ id: 1 }] } });
+            const res = streamText({
+              model: mockModel,
+              prompt: "hi",
+              onFinish: () => {
+                writer.write({ type: "data-custom", data: { type: "groundedness", groundedness: { score: 100 } } });
+              },
+            });
+            writer.merge(res.toUIMessageStream({ sendStart: false }));
+            await res.text;
+          },
+        }),
+      }),
+  });
+  const chat = new Chat({ transport });
+  await chat.sendMessage({ text: "Turn 1" });
+  assert.equal(chat.messages.length, 2);
+  assert.equal(chat.messages[1].role, "assistant");
+
+  const deduped = connectorTypes.deduplicateConnectorDocs([
+    { sourceName: "Team Wiki.md", content: "First page", metadata: { source: "notion://1" } },
+    { sourceName: "Team Wiki.md", content: "Second page", metadata: { source: "notion://2" } },
+    { sourceName: "Unique.md", content: "Solo", metadata: { source: "notion://3" } },
+  ]);
+  assert.notEqual(deduped[0].sourceName, deduped[1].sourceName);
+  assert.equal(deduped[2].sourceName, "Unique.md");
+  for (const d of deduped) assert.equal(validation.isSafeFilename(d.sourceName), true);
+
+  for (const fn of ["urlCluster", "fileCluster", "mongodb", "redis", "sqlite", "hdfsCluster", "azureBlobStorageCluster", "iceberg", "deltaLake", "read_files"]) {
+    assert.throws(() => connectorTypes.assertReadOnlySelect(`SELECT * FROM ${fn}('x')`), /Disallowed/);
+  }
+
+  const chromaRe = /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,61}[a-zA-Z0-9]$/;
+  const cHr = vectorStore.formatChromaCollectionName("enterprise-knowledge-base-hr", "acme");
+  const cEng = vectorStore.formatChromaCollectionName("enterprise-knowledge-base-eng", "acme");
+  const cShort1 = vectorStore.formatChromaCollectionName("hr", "acme");
+  const cShort2 = vectorStore.formatChromaCollectionName("qa", "acme");
+  assert.notEqual(cHr, cEng);
+  assert.notEqual(cShort1, cShort2);
+  for (const c of [cHr, cEng, cShort1, cShort2]) assert.match(c, chromaRe);
+
+  const turkishHtml = `<p>${"İ".repeat(30)} İstanbul</p><script>window.__SECRET__='abc';</script><p>Visible Footer</p>`;
+  const extracted = connectorTypes.htmlToText(turkishHtml);
+  assert.equal(extracted.includes("__SECRET__"), false);
+  assert.match(extracted, /Visible Footer/);
+
+  const k1 = security.redactPii("API key: sk-proj-123-45-6789-supersecretkeyvalue");
+  const k2 = security.redactPii("API key: sk-1234567890123456-supersecretkeyvalue");
+  const p1 = security.redactPii("Phone: (555)123-4567");
+  assert.equal(k1.text, "API key: [REDACTED_KEY]");
+  assert.equal(k2.text, "API key: [REDACTED_KEY]");
+  assert.equal(p1.text, "Phone: [REDACTED_PHONE]");
 });

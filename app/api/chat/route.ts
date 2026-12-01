@@ -102,10 +102,12 @@ export async function POST(req: Request) {
 
     let messages: any[] = [];
     if (schemaMessages && schemaMessages.length > 0) {
-      messages = schemaMessages.map(m => ({
-        role: m.role,
-        content: extractContent(m)
-      }));
+      messages = schemaMessages
+        .map(m => ({
+          role: m.role,
+          content: extractContent(m),
+        }))
+        .filter(m => m.content.trim().length > 0);
     } else if (validationResult.data.prompt) {
       messages = [{ role: "user", content: validationResult.data.prompt }];
     }
@@ -308,7 +310,7 @@ export async function POST(req: Request) {
               },
             });
 
-            writer.merge(result.toUIMessageStream() as any);
+            writer.merge(result.toUIMessageStream({ sendStart: false }) as any);
             await result.text;
           } catch (innerError: any) {
             const cleanMessage = sanitizeLog(innerError.message || "Internal generation error");

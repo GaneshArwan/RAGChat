@@ -11,7 +11,7 @@ import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { getEmbeddings } from "@/lib/embeddings";
 import { clampWriteRoles, getProtectedFilenames, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
-import { checkDeltaHash, commitContentHashes, computeStoreKey, prepareStaleCleanup } from "@/lib/jobs";
+import { buildGroupDeltaContent, checkDeltaHash, commitContentHashes, computeStoreKey, prepareStaleCleanup } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const MAX_CHUNKS_PER_BATCH = 2000;
@@ -77,25 +77,35 @@ export async function POST(req: Request) {
     const pendingHashes: Array<{ filename: string; hash: string; storeKey?: string; hadExisting?: boolean }> = [];
     let totalRedactions = 0;
 
+    const groupedDocs = new Map<string, Document[]>();
     for (const item of rawDocs) {
       if (protectedFiles.has(item.sourceName)) continue;
-      const delta = checkDeltaHash(tenantId, item.sourceName, item.content, adapter, {
+      const lcDoc = new Document({
+        pageContent: item.content,
+        metadata: item.metadata,
+      });
+      const existingGroup = groupedDocs.get(item.sourceName);
+      if (existingGroup) {
+        existingGroup.push(lcDoc);
+      } else {
+        groupedDocs.set(item.sourceName, [lcDoc]);
+      }
+    }
+
+    for (const [sourceName, groupDocs] of groupedDocs.entries()) {
+      const delta = checkDeltaHash(tenantId, sourceName, buildGroupDeltaContent(groupDocs), adapter, {
         storeIndex: config.vectorStoreIndex,
         storeUrl: config.vectorStoreUrl,
         allowedRoles: roles,
         enablePiiRedaction: !!config.enablePiiRedaction,
       });
       if (!delta.changed) {
-        unchangedFiles.push(item.sourceName);
-        indexedFiles.push(item.sourceName);
+        unchangedFiles.push(sourceName);
+        indexedFiles.push(sourceName);
         continue;
       }
 
-      const lcDoc = new Document({
-        pageContent: item.content,
-        metadata: item.metadata,
-      });
-      const { chunks, redactions } = await chunkDocumentsWithContext([lcDoc], item.sourceName, {
+      const { chunks, redactions } = await chunkDocumentsWithContext(groupDocs, sourceName, {
         tenantId,
         allowedRoles: roles,
         enablePiiRedaction: !!config.enablePiiRedaction,
@@ -107,8 +117,8 @@ export async function POST(req: Request) {
           return NextResponse.json({ error: `Connector sync exceeds ${MAX_CHUNKS_PER_BATCH} chunk limit` }, { status: 413 });
         }
         allChunks.push(...chunks);
-        indexedFiles.push(item.sourceName);
-        pendingHashes.push({ filename: item.sourceName, hash: delta.hash, storeKey: delta.storeKey, hadExisting: delta.hadExisting });
+        indexedFiles.push(sourceName);
+        pendingHashes.push({ filename: sourceName, hash: delta.hash, storeKey: delta.storeKey, hadExisting: delta.hadExisting });
       }
     }
 

@@ -1,4 +1,4 @@
-import { ConnectorDocument, ConnectorPayload, ConnectorType } from "./types";
+import { ConnectorDocument, ConnectorPayload, ConnectorType, deduplicateConnectorDocs } from "./types";
 import { fetchWebConnector } from "./web";
 import { fetchGitHubConnector } from "./github";
 import { fetchNotionConnector, fetchConfluenceConnector } from "./wiki";
@@ -80,80 +80,118 @@ export function getConnectorCatalog(): ConnectorMeta[] {
 }
 
 export async function runConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
+  let docs: ConnectorDocument[];
   switch (input.type) {
     case "web":
-      return await fetchWebConnector(input);
+      docs = await fetchWebConnector(input);
+      break;
     case "github":
-      return await fetchGitHubConnector(input);
+      docs = await fetchGitHubConnector(input);
+      break;
     case "graphql":
-      return await fetchGraphqlConnector(input);
+      docs = await fetchGraphqlConnector(input);
+      break;
     case "rest_api":
-      return await fetchRestApiConnector(input);
+      docs = await fetchRestApiConnector(input);
+      break;
     case "notion":
-      return await fetchNotionConnector(input);
+      docs = await fetchNotionConnector(input);
+      break;
     case "confluence":
-      return await fetchConfluenceConnector(input);
+      docs = await fetchConfluenceConnector(input);
+      break;
     case "jira":
-      return await fetchJiraConnector(input);
+      docs = await fetchJiraConnector(input);
+      break;
     case "asana":
-      return await fetchAsanaConnector(input);
+      docs = await fetchAsanaConnector(input);
+      break;
     case "linear":
-      return await fetchLinearConnector(input);
+      docs = await fetchLinearConnector(input);
+      break;
     case "slack":
-      return await fetchSlackConnector(input);
+      docs = await fetchSlackConnector(input);
+      break;
     case "s3":
-      return await fetchS3Connector(input);
+      docs = await fetchS3Connector(input);
+      break;
     case "gdrive":
-      return await fetchGoogleDriveConnector(input);
+      docs = await fetchGoogleDriveConnector(input);
+      break;
     case "sharepoint":
-      return await fetchSharePointConnector(input);
+      docs = await fetchSharePointConnector(input);
+      break;
     case "postgres":
-      return await fetchPostgresConnector(input);
+      docs = await fetchPostgresConnector(input);
+      break;
     case "gmail":
-      return await fetchGmailConnector(input);
+      docs = await fetchGmailConnector(input);
+      break;
     case "gsheets":
-      return await fetchGoogleSheetsConnector(input);
+      docs = await fetchGoogleSheetsConnector(input);
+      break;
     case "bigquery":
-      return await fetchBigQueryConnector(input);
+      docs = await fetchBigQueryConnector(input);
+      break;
     case "gcs":
-      return await fetchGcsConnector(input);
+      docs = await fetchGcsConnector(input);
+      break;
     case "msteams":
-      return await fetchMsTeamsConnector(input);
+      docs = await fetchMsTeamsConnector(input);
+      break;
     case "discord":
-      return await fetchDiscordConnector(input);
+      docs = await fetchDiscordConnector(input);
+      break;
     case "meta":
-      return await fetchMetaGraphConnector(input);
+      docs = await fetchMetaGraphConnector(input);
+      break;
     case "salesforce":
-      return await fetchSalesforceConnector(input);
+      docs = await fetchSalesforceConnector(input);
+      break;
     case "zendesk":
-      return await fetchZendeskConnector(input);
+      docs = await fetchZendeskConnector(input);
+      break;
     case "hubspot":
-      return await fetchHubSpotConnector(input);
+      docs = await fetchHubSpotConnector(input);
+      break;
     case "snowflake":
-      return await fetchSnowflakeConnector(input);
+      docs = await fetchSnowflakeConnector(input);
+      break;
     case "mongodb":
-      return await fetchMongoDbConnector(input);
+      docs = await fetchMongoDbConnector(input);
+      break;
     case "mysql":
-      return await fetchMysqlConnector(input);
+      docs = await fetchMysqlConnector(input);
+      break;
     case "supabase":
-      return await fetchSupabaseConnector(input);
+      docs = await fetchSupabaseConnector(input);
+      break;
     case "clickhouse":
-      return await fetchClickHouseConnector(input);
+      docs = await fetchClickHouseConnector(input);
+      break;
     case "databricks":
-      return await fetchDatabricksConnector(input);
+      docs = await fetchDatabricksConnector(input);
+      break;
     case "elasticsearch":
-      return await fetchElasticsearchConnector(input);
+      docs = await fetchElasticsearchConnector(input);
+      break;
     case "firestore":
-      return await fetchFirestoreConnector(input);
+      docs = await fetchFirestoreConnector(input);
+      break;
     case "turso":
-      return await fetchTursoConnector(input);
+      docs = await fetchTursoConnector(input);
+      break;
     case "airtable":
-      return await fetchAirtableConnector(input);
+      docs = await fetchAirtableConnector(input);
+      break;
     case "redis_db":
-      return await fetchRedisDbConnector(input);
+      docs = await fetchRedisDbConnector(input);
+      break;
     case "dynamodb":
-      return await fetchDynamoDbConnector(input);
+      docs = await fetchDynamoDbConnector(input);
+      break;
     default:
       throw new Error(`Unsupported connector type: ${(input as any).type}`);
   }
+  return deduplicateConnectorDocs(docs);
 }

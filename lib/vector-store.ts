@@ -41,18 +41,25 @@ class NoOpEmbeddings extends Embeddings {
 
 export function formatChromaCollectionName(baseCollection: string, tenantId?: string): string {
   const t = tenantId?.trim() || "default";
-  const cleanedBase = (
-    baseCollection
+  const rawBase = baseCollection.trim() || "rag-chat";
+  let base: string;
+  if (/^[a-zA-Z0-9][a-zA-Z0-9._-]{1,22}[a-zA-Z0-9]$/.test(rawBase)) {
+    base = rawBase;
+  } else {
+    const prefix = rawBase
       .replace(/[^a-zA-Z0-9_-]/g, "_")
-      .replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, "") || "rag-chat"
-  ).slice(0, 24).replace(/[^a-zA-Z0-9]+$/, "");
-  const base = cleanedBase.length >= 3 ? cleanedBase : "rag-chat";
+      .replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, "")
+      .slice(0, 14)
+      .replace(/[^a-zA-Z0-9]+$/, "") || "idx";
+    const baseHash = crypto.createHash("sha256").update(rawBase, "utf8").digest("hex").slice(0, 8);
+    base = `${prefix}_${baseHash}`;
+  }
   if (t === "default") return base;
   const hash = crypto.createHash("sha256").update(t).digest("hex").slice(0, 12);
   const safePrefix = t
     .replace(/[^a-zA-Z0-9_-]/g, "_")
     .replace(/^[^a-zA-Z0-9]+/, "")
-    .slice(0, 24);
+    .slice(0, 20);
   return safePrefix ? `${base}__${safePrefix}_${hash}` : `${base}__t_${hash}`;
 }
 
