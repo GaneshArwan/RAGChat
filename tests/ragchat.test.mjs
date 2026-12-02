@@ -3554,3 +3554,54 @@ test("58. Loop Sweep 42: in-flight 5xx/network rollback (not 4xx), Postgres/MySQ
   assert.ok(modalsSrc.includes("staleCleanupFailed"));
 });
 
+test("59. Loop Sweep 43: Postgres/MySQL table target guards and secret/lock/system SQL primitives", async () => {
+  for (const badTarget of [
+    "pg_catalog.pg_shadow",
+    "pg_catalog.pg_authid",
+    "pg_catalog.pg_user_mapping",
+    "pg_catalog.pg_settings",
+    "pg_catalog.pg_stat_activity",
+    "pg_catalog.pg_largeobject",
+    "information_schema.user_mapping_options",
+    "pg_toast.pg_toast_1234",
+    "pg_temp_1.secret",
+    "a.b.c",
+    "public.pg_shadow",
+  ]) {
+    assert.throws(() => connectorTypes.assertSafePgTableTarget(badTarget), /Invalid PostgreSQL|Disallowed PostgreSQL/i);
+  }
+  assert.deepEqual(connectorTypes.assertSafePgTableTarget("users"), { schema: "public", table: "users" });
+  assert.deepEqual(connectorTypes.assertSafePgTableTarget("analytics.events"), { schema: "analytics", table: "events" });
+
+  for (const badSql of [
+    "SELECT * FROM list_secrets()",
+    "SELECT secret('prod_scope', 'db_password')",
+    "SELECT foreign_server_name, option_value FROM information_schema.user_mapping_options",
+    "SELECT * FROM information_schema.user_mappings",
+    "SELECT * FROM information_schema._pg_user_mappings",
+    "SELECT GET_LOCK('app_mutex', 60)",
+    "SELECT RELEASE_LOCK('app_mutex')",
+    "SELECT RELEASE_ALL_LOCKS()",
+    "SELECT * FROM performance_schema.threads",
+    "SELECT * FROM performance_schema.events_statements_current",
+    "SELECT * FROM performance_schema.events_statements_history",
+    "SELECT * FROM performance_schema.events_statements_history_long",
+    "SELECT * FROM system.named_collections",
+    "SELECT * FROM system.processes",
+    "SELECT * FROM system.query_log",
+  ]) {
+    assert.throws(() => connectorTypes.assertReadOnlySelect(badSql), /Disallowed SQL keyword/i);
+  }
+
+  for (const okSql of [
+    "SELECT id, secret FROM api_keys LIMIT 10",
+    "SELECT id FROM threads LIMIT 10",
+    "SELECT name, engine FROM system.tables LIMIT 25",
+  ]) {
+    assert.doesNotThrow(() => connectorTypes.assertReadOnlySelect(okSql));
+  }
+
+  const dbSrc = fs.readFileSync("lib/connectors/database.ts", "utf8");
+  assert.ok(dbSrc.includes("assertSafePgTableTarget(tbl)"));
+});
+

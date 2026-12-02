@@ -45,6 +45,10 @@ export async function fetchMysqlConnector(input: ConnectorPayload): Promise<Conn
         tables = (Array.isArray(tblRows) ? tblRows : []).map((r: any) => String(r.table_name || r.TABLE_NAME));
       }
 
+      if (input.tables?.length && ["mysql", "information_schema", "performance_schema", "sys"].includes(dbName.toLowerCase())) {
+        throw new Error("Disallowed MySQL system database");
+      }
+
       for (const tbl of tables.slice(0, 10)) {
         if (!/^[a-zA-Z0-9_]+$/.test(tbl)) continue;
         const [rows, fields] = await conn.query({

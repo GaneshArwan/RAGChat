@@ -799,7 +799,7 @@ export function deduplicateConnectorDocs(docs: ConnectorDocument[]): ConnectorDo
   });
 }
 
-const FORBIDDEN_SQL_WORDS = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|copy|execute|call|do|replace|rename|attach|detach|set|set_config|current_setting|load_file|load_extension|pg_read_file|pg_read_binary_file|pg_ls_[a-z0-9_]+|pg_stat_file|pg_stat_activity|pg_stat_get_activity|pg_stat_get_backend_activity|pg_stat_get_backend_idset|pg_settings|pg_show_all_settings|pg_show_all_file_settings|pg_authid|pg_shadow|pg_user_mappings?|pg_subscription|pg_largeobject|pg_stat_(?:get_)?wal_receiver|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_hba_file_rules|pg_file_settings|pg_ident_file_mappings|pg_config|pg_notify|pg_advisory_[a-z0-9_]+|pg_try_advisory_[a-z0-9_]+|pg_switch_wal|pg_backup_[a-z0-9_]+|pg_create_restore_point|(?:query|table|database|schema|cursor)_to_xml(?:[a-z0-9_]*)|xml(?:table|parse|forest|root|pi|comment|serialize)|xpath(?:_exists)?|dblink(?:_[a-z0-9_]+)?|lo_(?:import|export|get|put|from_bytea|unlink|open|creat|create|close|lseek(?:64)?|tell(?:64)?|truncate(?:64)?)|loread|lowrite|sleep|sleepEachRow|benchmark|pg_sleep(?:_for|_until)?|system\$[a-z0-9_]+|external_query|remote_query|into)\b|\b(?:url|urlCluster|file|fileCluster|s3|s3cluster|remote|remoteSecure|mysql|postgresql|jdbc|odbc|hdfs|hdfsCluster|gcs|gcsCluster|azureBlobStorage|azureBlobStorageCluster|mongodb|redis|sqlite|iceberg(?:S3|Azure|HDFS|Local)?(?:Cluster)?|deltaLake(?:S3|Azure|Local)?(?:Cluster)?|hudi(?:Cluster)?|hive(?:Cluster)?|paimon(?:Cluster)?|cosn(?:Cluster)?|oss(?:Cluster)?|meilisearch|ytsaurus|arrowFlight(?:Cluster)?|cluster(?:AllReplicas)?|input|executable|executablePool|read_files|read_kafka|read_kinesis|read_pubsub|read_pulsar|read_statestore|read_state_metadata|http_request)\s*["`]?\s*\(|\bmysql["`]?\s*\.\s*["`]?(?:user|servers|slave_master_info|global_priv)\b|\b(?:information_schema|performance_schema)["`]?\s*\.\s*["`]?processlist\b|\b(?:text|json|csv|parquet|delta|orc|avro|xml|binaryFile|libsvm|iceberg|hudi)`?\s*\.\s*`|\.\s*`[^`]*(?:\/|:\\)/i;
+const FORBIDDEN_SQL_WORDS = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|copy|execute|call|do|replace|rename|attach|detach|set|set_config|current_setting|load_file|load_extension|pg_read_file|pg_read_binary_file|pg_ls_[a-z0-9_]+|pg_stat_file|pg_stat_activity|pg_stat_get_activity|pg_stat_get_backend_activity|pg_stat_get_backend_idset|pg_settings|pg_show_all_settings|pg_show_all_file_settings|pg_authid|pg_shadow|pg_user_mappings?|user_mapping_options|_pg_user_mappings|pg_subscription|pg_largeobject|pg_stat_(?:get_)?wal_receiver|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_hba_file_rules|pg_file_settings|pg_ident_file_mappings|pg_config|pg_notify|pg_advisory_[a-z0-9_]+|pg_try_advisory_[a-z0-9_]+|pg_switch_wal|pg_backup_[a-z0-9_]+|pg_create_restore_point|(?:query|table|database|schema|cursor)_to_xml(?:[a-z0-9_]*)|xml(?:table|parse|forest|root|pi|comment|serialize)|xpath(?:_exists)?|dblink(?:_[a-z0-9_]+)?|lo_(?:import|export|get|put|from_bytea|unlink|open|creat|create|close|lseek(?:64)?|tell(?:64)?|truncate(?:64)?)|loread|lowrite|sleep|sleepEachRow|benchmark|pg_sleep(?:_for|_until)?|system\$[a-z0-9_]+|external_query|remote_query|into)\b|\b(?:url|urlCluster|file|fileCluster|s3|s3cluster|remote|remoteSecure|mysql|postgresql|jdbc|odbc|hdfs|hdfsCluster|gcs|gcsCluster|azureBlobStorage|azureBlobStorageCluster|mongodb|redis|sqlite|iceberg(?:S3|Azure|HDFS|Local)?(?:Cluster)?|deltaLake(?:S3|Azure|Local)?(?:Cluster)?|hudi(?:Cluster)?|hive(?:Cluster)?|paimon(?:Cluster)?|cosn(?:Cluster)?|oss(?:Cluster)?|meilisearch|ytsaurus|arrowFlight(?:Cluster)?|cluster(?:AllReplicas)?|input|executable|executablePool|read_files|read_kafka|read_kinesis|read_pubsub|read_pulsar|read_statestore|read_state_metadata|http_request|secret|list_secrets|get_lock|release_lock|release_all_locks)\s*["`]?\s*\(|\bmysql["`]?\s*\.\s*["`]?(?:user|servers|slave_master_info|global_priv)\b|\b(?:information_schema|performance_schema)["`]?\s*\.\s*["`]?(?:processlist|user_mapping_options|_pg_user_mappings|user_mappings|threads|events_statements_(?:current|history(?:_long)?))\b|\bsystem["`]?\s*\.\s*["`]?(?:named_collections|processes|query_log)\b|\b(?:text|json|csv|parquet|delta|orc|avro|xml|binaryFile|libsvm|iceberg|hudi)`?\s*\.\s*`|\.\s*`[^`]*(?:\/|:\\)/i;
 
 function hasBalancedParens(sql: string, escapeSingle: boolean, escapeDouble: boolean): boolean {
   let depth = 0;
@@ -866,6 +866,33 @@ export function assertReadOnlySelect(sql: string, fallback?: string): string {
     throw new Error("Unbalanced parentheses or unclosed string literal in SQL query");
   }
   return raw;
+}
+
+export function assertSafePgTableTarget(rawTable: string): { schema: string; table: string } {
+  const trimmed = rawTable.trim();
+  const parts = trimmed.split(".");
+  if (parts.length < 1 || parts.length > 2) {
+    throw new Error("Invalid PostgreSQL table identifier");
+  }
+  const schema = parts.length === 2 ? parts[0] : "public";
+  const table = parts.length === 2 ? parts[1] : parts[0];
+  if (!/^[a-zA-Z0-9_]+$/.test(schema) || !/^[a-zA-Z0-9_]+$/.test(table)) {
+    throw new Error("Invalid PostgreSQL table identifier");
+  }
+  const schemaLower = schema.toLowerCase();
+  if (
+    schemaLower === "pg_catalog" ||
+    schemaLower === "information_schema" ||
+    schemaLower === "pg_toast" ||
+    schemaLower.startsWith("pg_temp") ||
+    schemaLower.startsWith("pg_toast_temp")
+  ) {
+    throw new Error("Disallowed PostgreSQL system schema");
+  }
+  if (FORBIDDEN_SQL_WORDS.test(table) || FORBIDDEN_SQL_WORDS.test(`${schema}.${table}`)) {
+    throw new Error("Disallowed PostgreSQL system table");
+  }
+  return { schema, table };
 }
 
 export function isPgTimeoutError(err: any): boolean {

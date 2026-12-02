@@ -1,5 +1,5 @@
 import { Client } from "pg";
-import { assertReadOnlySelect, buildPgClientConfig, closePgClientBounded, ConnectorDocument, ConnectorPayload, formatSqlRowsBounded, rollbackPgClientBounded, sanitizeConnectorSourceName } from "./types";
+import { assertReadOnlySelect, assertSafePgTableTarget, buildPgClientConfig, closePgClientBounded, ConnectorDocument, ConnectorPayload, formatSqlRowsBounded, rollbackPgClientBounded, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchPostgresConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const connStr = input.connectionString?.trim() || process.env.POSTGRES_URL || "";
@@ -40,11 +40,7 @@ export async function fetchPostgresConnector(input: ConnectorPayload): Promise<C
       }
 
       for (const tbl of tables.slice(0, 10)) {
-        const parts = tbl.split(".");
-        const schema = parts.length === 2 ? parts[0] : "public";
-        const table = parts.length === 2 ? parts[1] : parts[0];
-        if (!/^[a-zA-Z0-9_]+$/.test(schema) || !/^[a-zA-Z0-9_]+$/.test(table)) continue;
-
+        const { schema, table } = assertSafePgTableTarget(tbl);
         const safeIdent = `"${schema}"."${table}"`;
         const res = await client.query(`SELECT * FROM ${safeIdent} LIMIT $1`, [maxRows]);
         const cols = res.fields.map(f => f.name);
