@@ -99,7 +99,8 @@ export async function POST(req: Request) {
     const allowedRoles = clampWriteRoles(requestedRoles, auth);
     const adapter = getVectorStoreAdapter({ ...config, tenantId });
     getEmbeddings(config);
-    const protectedFiles = await getProtectedFilenames(adapter, tenantId, auth.roles);
+    const candidateNames = Array.from(new Set(files.map(f => f.name).filter(isSafeFilename)));
+    const protectedFiles = await getProtectedFilenames(adapter, tenantId, auth.roles, candidateNames);
 
     const allDocs: Document[] = [];
     const indexedFiles: string[] = [];
@@ -194,7 +195,7 @@ export async function POST(req: Request) {
     const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
     const lockResult = await withDocumentLocks(tenantId, storeKey, Array.from(groupedUploads.keys()), async () => {
       const ingestVersion = crypto.randomUUID();
-      const lockedProtected = await getProtectedFilenames(adapter, tenantId, auth.roles);
+      const lockedProtected = await getProtectedFilenames(adapter, tenantId, auth.roles, Array.from(groupedUploads.keys()));
       for (const [filename, group] of groupedUploads.entries()) {
         if (lockedProtected.has(filename)) {
           skippedFiles.push(filename);

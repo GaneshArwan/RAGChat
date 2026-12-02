@@ -339,7 +339,6 @@ export async function POST(
     const roles = ["member"];
     const job = enqueueIngestJob(tenantId, `webhook:${provider}`, async () => {
       const adapter = getVectorStoreAdapter(vectorConfig);
-      const protectedFiles = await getProtectedFilenames(adapter, tenantId, roles);
       const allChunks: Document[] = [];
       const indexedFiles: string[] = [];
       const skippedUnchanged: string[] = [];
@@ -350,10 +349,6 @@ export async function POST(
 
       const groupedWebhookDocs = new Map<string, Document[]>();
       for (const item of docsToSync) {
-        if (protectedFiles.has(item.filename)) {
-          skippedProtected.push(item.filename);
-          continue;
-        }
         const doc = new Document({ pageContent: item.content, metadata: { pageNumber: 1, section: item.section } });
         const existing = groupedWebhookDocs.get(item.filename);
         if (existing) {
@@ -368,7 +363,7 @@ export async function POST(
       const lockTargets = Array.from(new Set([...groupedWebhookDocs.keys(), ...docsToDelete]));
       await withDocumentLocks(tenantId, storeKey, lockTargets, async () => {
         const ingestVersion = crypto.randomUUID();
-        const lockedProtected = await getProtectedFilenames(adapter, tenantId, roles);
+        const lockedProtected = await getProtectedFilenames(adapter, tenantId, roles, lockTargets);
         for (const delFile of docsToDelete) {
           if (lockedProtected.has(delFile)) {
             skippedProtected.push(delFile);

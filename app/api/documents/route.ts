@@ -224,9 +224,16 @@ export async function DELETE(req: Request) {
     const storeKey = computeStoreKey(adapter.provider, effectiveIndex, effectiveUrl);
     const lockRes = await withDocumentLocks(tenantId, storeKey, [filename], async () => {
       if (!auth.roles.includes("admin")) {
-        const accessible = await adapter.listDocuments(tenantId, auth.roles);
-        if (!accessible.includes(filename)) {
-          return NextResponse.json({ error: "Forbidden or document not found for your role" }, { status: 403 });
+        if (typeof adapter.checkFilenamesAccess === "function") {
+          const access = await adapter.checkFilenamesAccess([filename], tenantId, auth.roles);
+          if (!access.existing.has(filename) || access.protected.has(filename)) {
+            return NextResponse.json({ error: "Forbidden or document not found for your role" }, { status: 403 });
+          }
+        } else {
+          const accessible = await adapter.listDocuments(tenantId, auth.roles);
+          if (!accessible.includes(filename)) {
+            return NextResponse.json({ error: "Forbidden or document not found for your role" }, { status: 403 });
+          }
         }
       }
       await adapter.deleteByFilename(filename, tenantId);

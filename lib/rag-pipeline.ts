@@ -317,23 +317,30 @@ export function sortDocsDeterministically(docs: Document[]): Document[] {
 }
 
 function stripSpecialTokens(text: string): string {
-  let out = "";
-  let pos = 0;
-  while (pos < text.length) {
-    const start = text.indexOf("<|", pos);
-    if (start === -1) {
-      out += text.slice(pos);
-      break;
+  let current = text;
+  for (let pass = 0; pass < 10; pass++) {
+    let out = "";
+    let pos = 0;
+    let changed = false;
+    while (pos < current.length) {
+      const start = current.indexOf("<|", pos);
+      if (start === -1) {
+        out += current.slice(pos);
+        break;
+      }
+      const end = current.indexOf("|>", start + 2);
+      if (end === -1) {
+        out += current.slice(pos);
+        break;
+      }
+      out += current.slice(pos, start);
+      pos = end + 2;
+      changed = true;
     }
-    const end = text.indexOf("|>", start + 2);
-    if (end === -1) {
-      out += text.slice(pos);
-      break;
-    }
-    out += text.slice(pos, start);
-    pos = end + 2;
+    current = out;
+    if (!changed) break;
   }
-  return out.trim();
+  return current.replace(/<\||\|>/g, "").trim();
 }
 
 export function formatNumberedContext(docs: Document[], format: "json" | "toon"): string {
@@ -341,13 +348,16 @@ export function formatNumberedContext(docs: Document[], format: "json" | "toon")
 
   if (format === "json") {
     return JSON.stringify(
-      docs.map((d, idx) => ({
-        id: idx + 1,
-        source: d.metadata?.filename || "unknown",
-        page: d.metadata?.page || "N/A",
-        ...(d.metadata?.section ? { section: d.metadata.section } : {}),
-        content: clean(d.pageContent),
-      })),
+      docs.map((d, idx) => {
+        const cleanSection = d.metadata?.section ? clean(String(d.metadata.section)) : "";
+        return {
+          id: idx + 1,
+          source: clean(String(d.metadata?.filename || "unknown")) || "unknown",
+          page: d.metadata?.page || "N/A",
+          ...(cleanSection ? { section: cleanSection } : {}),
+          content: clean(d.pageContent),
+        };
+      }),
       null,
       2
     );
@@ -357,9 +367,9 @@ export function formatNumberedContext(docs: Document[], format: "json" | "toon")
   const header = "sources{id, filename, page, section, content}:";
   const rows = docs
     .map((d, idx) => {
-      const filename = d.metadata?.filename || "unknown";
+      const filename = clean(String(d.metadata?.filename || "unknown")).replace(/[\r\n]+/g, " ").trim() || "unknown";
       const page = d.metadata?.page || "N/A";
-      const section = String(d.metadata?.section || "-").replace(/[\r\n]+/g, " ").trim() || "-";
+      const section = clean(String(d.metadata?.section || "-")).replace(/[\r\n]+/g, " ").trim() || "-";
       const content = clean(d.pageContent).replace(/\n/g, " ");
       return `  [${idx + 1}], ${filename}, ${page}, ${section}, ${content}`;
     })

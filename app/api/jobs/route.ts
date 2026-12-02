@@ -126,7 +126,6 @@ export async function POST(req: Request) {
 
     const job = enqueueIngestJob(tenantId, sourceLabel, async () => {
       const adapter = getVectorStoreAdapter({ ...config, tenantId });
-      const protectedFiles = await getProtectedFilenames(adapter, tenantId, auth.roles);
       const allChunks: Document[] = [];
       const indexedFiles: string[] = [];
       const skippedUnchanged: string[] = [];
@@ -135,7 +134,6 @@ export async function POST(req: Request) {
 
       const groupedItems = new Map<string, { docs: Document[]; sourceType: string }>();
       const queueItem = (filename: string, content: string, meta: Record<string, any>, sourceType: string) => {
-        if (protectedFiles.has(filename)) return;
         const doc = new Document({ pageContent: content, metadata: meta });
         const existing = groupedItems.get(filename);
         if (existing) {
@@ -163,7 +161,12 @@ export async function POST(req: Request) {
         const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
         await withDocumentLocks(tenantId, storeKey, Array.from(groupedItems.keys()), async () => {
           const ingestVersion = crypto.randomUUID();
-          const lockedProtected = await getProtectedFilenames(adapter, tenantId, auth.roles);
+          const lockedProtected = await getProtectedFilenames(
+            adapter,
+            tenantId,
+            auth.roles,
+            Array.from(groupedItems.keys())
+          );
           for (const [filename, group] of groupedItems.entries()) {
             if (lockedProtected.has(filename)) continue;
             const delta = checkDeltaHash(tenantId, filename, buildGroupDeltaContent(group.docs), adapter, {

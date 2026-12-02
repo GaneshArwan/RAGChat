@@ -637,11 +637,15 @@ export function decodeXmlEntities(str: string): string {
   return str.replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|(amp|lt|gt|quot|apos));/g, (m, hex, dec, named) => {
     if (hex) {
       const code = parseInt(hex, 16);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff)
+        ? String.fromCodePoint(code)
+        : m;
     }
     if (dec) {
       const code = parseInt(dec, 10);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff)
+        ? String.fromCodePoint(code)
+        : m;
     }
     switch (named) {
       case "amp": return "&";
@@ -908,21 +912,30 @@ export function formatSqlRowsBounded(
       } else if (typeof v === "bigint") {
         serialized = v.toString();
       } else if (v instanceof Date) {
-        serialized = JSON.stringify(v.toISOString());
+        serialized = Number.isNaN(v.getTime()) ? "null" : JSON.stringify(v.toISOString());
       } else if (typeof v === "string") {
         serialized = v.length > maxCellChars
           ? JSON.stringify(v.slice(0, maxCellChars) + "...")
           : JSON.stringify(v);
       } else {
-        const raw = JSON.stringify(v, (_k, val) => {
-          if (Buffer.isBuffer(val) || ArrayBuffer.isView(val)) {
-            return `[BINARY:${val.byteLength} bytes]`;
-          }
-          if (typeof val === "bigint") {
-            return val.toString();
-          }
-          return val;
-        }) ?? "null";
+        let raw = "null";
+        try {
+          raw = JSON.stringify(v, function (this: any, k: string, val: any) {
+            const orig = this && typeof this === "object" ? this[k] : val;
+            if (Buffer.isBuffer(orig) || ArrayBuffer.isView(orig)) {
+              return `[BINARY:${orig.byteLength} bytes]`;
+            }
+            if (orig instanceof Date) {
+              return Number.isNaN(orig.getTime()) ? null : orig.toISOString();
+            }
+            if (typeof orig === "bigint") {
+              return orig.toString();
+            }
+            return val;
+          }) ?? "null";
+        } catch {
+          raw = JSON.stringify(String(v));
+        }
         serialized = raw.length > maxCellChars ? raw.slice(0, maxCellChars) + "..." : raw;
       }
       return `${c}=${serialized}`;

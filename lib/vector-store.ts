@@ -27,6 +27,11 @@ export interface IVectorStoreAdapter {
     limit?: number
   ): Promise<Document[]>;
   listDocuments(tenantId: string, userRoles: string[]): Promise<string[]>;
+  checkFilenamesAccess?(
+    filenames: string[],
+    tenantId: string,
+    userRoles: string[]
+  ): Promise<{ existing: Set<string>; protected: Set<string> }>;
   deleteByFilename(filename: string, tenantId: string, excludeVersion?: string): Promise<void>;
   healthCheck(): Promise<boolean>;
 }
@@ -185,6 +190,47 @@ class ChromaAdapter implements IVectorStoreAdapter {
     return Array.from(filenames);
   }
 
+  async checkFilenamesAccess(
+    filenames: string[],
+    tenantId: string,
+    userRoles: string[]
+  ): Promise<{ existing: Set<string>; protected: Set<string> }> {
+    const existing = new Set<string>();
+    const protectedFiles = new Set<string>();
+    const uniqueNames = Array.from(new Set(filenames));
+    if (uniqueNames.length === 0) return { existing, protected: protectedFiles };
+
+    const url = getChromaUrl();
+    const client = getChromaClient(url);
+    let collection;
+    try {
+      collection = await client.getCollection({ name: this.getCollectionName(tenantId) });
+    } catch (err: any) {
+      const msg = `${err?.name || ""} ${err?.message || ""}`.toLowerCase();
+      if (msg.includes("notfound") || msg.includes("not found") || msg.includes("does not exist")) {
+        return { existing, protected: protectedFiles };
+      }
+      throw err;
+    }
+
+    const targetSet = new Set(uniqueNames);
+    const res = await collection.get({
+      where: { filename: { $in: uniqueNames } },
+      include: ["metadatas" as any],
+    });
+    for (const meta of res.metadatas || []) {
+      const m: any = meta || {};
+      const docTenant = String(m?.tenantId || "default");
+      if (docTenant === tenantId && m?.filename && targetSet.has(m.filename)) {
+        existing.add(m.filename);
+        if (!hasDocumentAccess(m, tenantId, userRoles)) {
+          protectedFiles.add(m.filename);
+        }
+      }
+    }
+    return { existing, protected: protectedFiles };
+  }
+
   async deleteByFilename(filename: string, tenantId: string, excludeVersion?: string): Promise<void> {
     const url = getChromaUrl();
     const client = getChromaClient(url);
@@ -264,13 +310,21 @@ export function formatPgVectorIndexNames(table: string): { tenantFile: string; t
   };
 }
 
+function toWellFormedUnicode(str: string): string {
+  const s = str.replace(/\u0000/g, "");
+  if (typeof (s as any).toWellFormed === "function") {
+    return (s as any).toWellFormed();
+  }
+  return s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+}
+
 export function sanitizePgText(str: string): string {
-  return str.replace(/\u0000/g, "");
+  return toWellFormedUnicode(str);
 }
 
 function stripPgNullsDeep(val: unknown): unknown {
   if (typeof val === "string") {
-    return val.replace(/\u0000/g, "");
+    return toWellFormedUnicode(val);
   }
   if (Array.isArray(val)) {
     return val.map(stripPgNullsDeep);
@@ -279,7 +333,7 @@ function stripPgNullsDeep(val: unknown): unknown {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(val)) {
       if (v !== undefined) {
-        out[k.replace(/\u0000/g, "")] = stripPgNullsDeep(v);
+        out[toWellFormedUnicode(k)] = stripPgNullsDeep(v);
       }
     }
     return out;
@@ -556,6 +610,67 @@ export class QdrantAdapter implements IVectorStoreAdapter {
     return Array.from(filenames);
   }
 
+  async checkFilenamesAccess(
+    filenames: string[],
+    tenantId: string,
+    userRoles: string[]
+  ): Promise<{ existing: Set<string>; protected: Set<string> }> {
+    const existing = new Set<string>();
+    const protectedFiles = new Set<string>();
+    const uniqueNames = Array.from(new Set(filenames));
+    if (uniqueNames.length === 0) return { existing, protected: protectedFiles };
+
+    const targetSet = new Set(uniqueNames);
+    let offset: any = undefined;
+    let truncated = false;
+    for (let page = 0; page < 100; page++) {
+      const res = await this.fetchQdrant(
+        `/collections/${this.encodedCollection}/points/scroll`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            limit: 500,
+            ...(offset !== undefined ? { offset } : {}),
+            with_payload: ["filename", "tenantId", "allowedRoles"],
+            filter: {
+              must: [
+                { key: "tenantId", match: { value: tenantId } },
+                { key: "filename", match: { any: uniqueNames } },
+              ],
+            },
+          }),
+        },
+        10000
+      );
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        if (res.status === 404 && page === 0) return { existing, protected: protectedFiles };
+        throw new Error(`Qdrant checkFilenamesAccess failed (${res.status})`);
+      }
+      const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
+      const points = Array.isArray(data?.result?.points) ? data.result.points : [];
+      for (const p of points) {
+        const meta = p?.payload || {};
+        if (meta?.filename && targetSet.has(meta.filename)) {
+          existing.add(meta.filename);
+          if (!hasDocumentAccess(meta, tenantId, userRoles)) {
+            protectedFiles.add(meta.filename);
+          }
+        }
+      }
+      offset = data?.result?.next_page_offset;
+      if (offset === null || offset === undefined || points.length === 0) {
+        truncated = false;
+        break;
+      }
+      truncated = true;
+    }
+    if (truncated) {
+      throw new Error("Qdrant access verification exceeded pagination limit");
+    }
+    return { existing, protected: protectedFiles };
+  }
+
   async deleteByFilename(filename: string, tenantId: string, excludeVersion?: string): Promise<void> {
     const filter: Record<string, any> = {
       must: [
@@ -732,7 +847,11 @@ export class PineconeAdapter implements IVectorStoreAdapter {
     return results.slice(0, k);
   }
 
-  private async listAllVectorIds(tenantId: string, maxVectors: number = 50000): Promise<string[]> {
+  private async listAllVectorIds(
+    tenantId: string,
+    maxVectors: number = 50000,
+    failOnTruncation: boolean = false
+  ): Promise<string[]> {
     const allIds: string[] = [];
     let paginationToken: string | undefined;
     const maxPages = Math.min(500, Math.ceil(maxVectors / 100));
@@ -754,6 +873,9 @@ export class PineconeAdapter implements IVectorStoreAdapter {
       allIds.push(...ids);
       paginationToken = listData?.pagination?.next;
       if (!paginationToken || ids.length === 0) break;
+    }
+    if (failOnTruncation && paginationToken) {
+      throw new Error("Pinecone access verification exceeded pagination limit");
     }
     return allIds.slice(0, maxVectors);
   }
@@ -836,6 +958,34 @@ export class PineconeAdapter implements IVectorStoreAdapter {
       }
     });
     return Array.from(filenames);
+  }
+
+  async checkFilenamesAccess(
+    filenames: string[],
+    tenantId: string,
+    userRoles: string[]
+  ): Promise<{ existing: Set<string>; protected: Set<string> }> {
+    const existing = new Set<string>();
+    const protectedFiles = new Set<string>();
+    const uniqueNames = Array.from(new Set(filenames));
+    if (uniqueNames.length === 0) return { existing, protected: protectedFiles };
+
+    const targetSet = new Set(uniqueNames);
+    const ids = await this.listAllVectorIds(tenantId, 50000, true);
+    if (ids.length === 0) return { existing, protected: protectedFiles };
+
+    await this.forEachFetchedVectorBatch(tenantId, ids, (vectors) => {
+      for (const vec of Object.values<any>(vectors)) {
+        const meta = vec?.metadata || {};
+        if (meta?.filename && targetSet.has(meta.filename)) {
+          existing.add(meta.filename);
+          if (!hasDocumentAccess({ ...meta, tenantId }, tenantId, userRoles)) {
+            protectedFiles.add(meta.filename);
+          }
+        }
+      }
+    });
+    return { existing, protected: protectedFiles };
   }
 
   async deleteByFilename(filename: string, tenantId: string, excludeVersion?: string): Promise<void> {
@@ -1172,6 +1322,44 @@ export class PgVectorAdapter implements IVectorStoreAdapter {
         return Array.from(filenames);
       } catch (err: any) {
         if (err?.code === "42P01") return [];
+        throw err;
+      }
+    });
+  }
+
+  async checkFilenamesAccess(
+    filenames: string[],
+    tenantId: string,
+    userRoles: string[]
+  ): Promise<{ existing: Set<string>; protected: Set<string> }> {
+    const existing = new Set<string>();
+    const protectedFiles = new Set<string>();
+    const uniqueNames = Array.from(new Set(filenames));
+    if (uniqueNames.length === 0) return { existing, protected: protectedFiles };
+
+    return await this.withClient(async (client) => {
+      try {
+        const res = await client.query(
+          `SELECT DISTINCT filename, metadata->'allowedRoles' AS allowed_roles
+           FROM "${this.table}"
+           WHERE tenant_id = $1 AND filename = ANY($2::text[])`,
+          [tenantId, uniqueNames]
+        );
+        for (const row of res.rows) {
+          const fname = row.filename ? String(row.filename) : "";
+          if (!fname) continue;
+          existing.add(fname);
+          const meta = {
+            tenantId,
+            allowedRoles: row.allowed_roles ?? undefined,
+          };
+          if (!hasDocumentAccess(meta, tenantId, userRoles)) {
+            protectedFiles.add(fname);
+          }
+        }
+        return { existing, protected: protectedFiles };
+      } catch (err: any) {
+        if (err?.code === "42P01") return { existing, protected: protectedFiles };
         throw err;
       }
     });

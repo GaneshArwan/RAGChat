@@ -66,7 +66,9 @@ export function redactObjectPii<T>(value: T): { value: T; redactions: number } {
     if (node && typeof node === "object" && !(node instanceof Date)) {
       const out: Record<string, any> = {};
       for (const [k, v] of Object.entries(node)) {
-        out[k] = walk(v);
+        const keyRes = redactPii(k);
+        redactions += keyRes.redactions;
+        out[keyRes.text] = walk(v);
       }
       return out;
     }
@@ -118,12 +120,27 @@ export function hasDocumentAccess(
 }
 
 export async function getProtectedFilenames(
-  adapter: { listDocuments: (tenantId: string, userRoles: string[]) => Promise<string[]> },
+  adapter: {
+    listDocuments: (tenantId: string, userRoles: string[]) => Promise<string[]>;
+    checkFilenamesAccess?: (
+      filenames: string[],
+      tenantId: string,
+      userRoles: string[]
+    ) => Promise<{ existing: Set<string>; protected: Set<string> }>;
+  },
   tenantId: string,
-  userRoles: string[]
+  userRoles: string[],
+  candidateFilenames?: string[]
 ): Promise<Set<string>> {
   const normalized = normalizeRoles(userRoles);
   if (normalized.includes("admin")) return new Set();
+  if (candidateFilenames !== undefined) {
+    if (candidateFilenames.length === 0) return new Set();
+    if (typeof adapter.checkFilenamesAccess === "function") {
+      const access = await adapter.checkFilenamesAccess(candidateFilenames, tenantId, normalized);
+      return access.protected;
+    }
+  }
   const [allInTenant, accessible] = await Promise.all([
     adapter.listDocuments(tenantId, ["admin"]),
     adapter.listDocuments(tenantId, normalized),

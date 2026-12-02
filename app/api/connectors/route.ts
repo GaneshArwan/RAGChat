@@ -71,7 +71,12 @@ export async function POST(req: Request) {
     const roles = clampWriteRoles(allowedRoles, auth);
     const adapter = getVectorStoreAdapter({ ...config, tenantId });
     const rawDocs = await runConnector(connector);
-    const protectedFiles = await getProtectedFilenames(adapter, tenantId, auth.roles);
+    const protectedFiles = await getProtectedFilenames(
+      adapter,
+      tenantId,
+      auth.roles,
+      Array.from(new Set(rawDocs.map(d => d.sourceName)))
+    );
 
     const allChunks: Document[] = [];
     const indexedFiles: string[] = [];
@@ -97,7 +102,7 @@ export async function POST(req: Request) {
     const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
     const lockResult = await withDocumentLocks(tenantId, storeKey, Array.from(groupedDocs.keys()), async () => {
       const ingestVersion = crypto.randomUUID();
-      const lockedProtected = await getProtectedFilenames(adapter, tenantId, auth.roles);
+      const lockedProtected = await getProtectedFilenames(adapter, tenantId, auth.roles, Array.from(groupedDocs.keys()));
       for (const [sourceName, groupDocs] of groupedDocs.entries()) {
         if (lockedProtected.has(sourceName)) continue;
         const delta = checkDeltaHash(tenantId, sourceName, buildGroupDeltaContent(groupDocs), adapter, {

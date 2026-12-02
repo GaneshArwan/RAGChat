@@ -20,7 +20,7 @@ const SqlQuerySchema = z.object({
 });
 
 function extractCleanSql(rawText: string): string {
-  const fenced = rawText.match(/```(?:sql)?\s*([\s\S]*?)```/i);
+  const fenced = rawText.match(/```(?:[a-zA-Z0-9_+-]+[ \t]*\r?\n|(?:sql|postgresql|postgres|mysql)\b[ \t]*)?([\s\S]*?)```/i);
   const candidate = (fenced ? fenced[1] : rawText).trim();
   // Strip trailing semicolon for subquery wrapping
   return candidate.replace(/;+\s*$/, "").trim();
@@ -37,18 +37,22 @@ function boundSqlCell(v: any, maxCellChars: number): any {
     return v.toString();
   }
   if (v instanceof Date) {
-    return v.toISOString();
+    return Number.isNaN(v.getTime()) ? null : v.toISOString();
   }
   if (typeof v === "string") {
     return v.length > maxCellChars ? v.slice(0, maxCellChars) + "..." : v;
   }
   try {
-    const serialized = JSON.stringify(v, (_k, val) => {
-      if (Buffer.isBuffer(val) || ArrayBuffer.isView(val)) {
-        return `[BINARY:${val.byteLength} bytes]`;
+    const serialized = JSON.stringify(v, function (this: any, k: string, val: any) {
+      const raw = this && typeof this === "object" ? this[k] : val;
+      if (Buffer.isBuffer(raw) || ArrayBuffer.isView(raw)) {
+        return `[BINARY:${raw.byteLength} bytes]`;
       }
-      if (typeof val === "bigint") {
-        return val.toString();
+      if (raw instanceof Date) {
+        return Number.isNaN(raw.getTime()) ? null : raw.toISOString();
+      }
+      if (typeof raw === "bigint") {
+        return raw.toString();
       }
       return val;
     });
