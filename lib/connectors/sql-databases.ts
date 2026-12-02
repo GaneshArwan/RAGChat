@@ -1,6 +1,6 @@
 import mysql from "mysql2/promise";
 import { canUseServerEnvCreds } from "../config";
-import { assertReadOnlySelect, buildMysqlClientConfig, ConnectorDocument, ConnectorPayload, drainResponse, formatSqlRowsBounded, normalizeCleanBaseUrl, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { assertReadOnlySelect, buildMysqlClientConfig, ConnectorDocument, ConnectorPayload, drainResponse, formatSqlRowsBounded, formatTabularRowsBounded, normalizeCleanBaseUrl, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchMysqlConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const connStr = input.connectionString?.trim() || process.env.MYSQL_URL || "";
@@ -162,14 +162,13 @@ export async function fetchDatabricksConnector(input: ConnectorPayload): Promise
   }
 
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
-  const cols: string[] = (data?.manifest?.schema?.columns || []).map((c: any) => c.name);
-  const rows: any[][] = Array.isArray(data?.result?.data_array) ? data.result.data_array.slice(0, input.maxRows || 100) : [];
+  const rows: any[] = Array.isArray(data?.result?.data_array) ? data.result.data_array.slice(0, input.maxRows || 100) : [];
   if (rows.length === 0) throw new Error("Databricks SQL query returned 0 rows");
 
-  const lines = rows.map((r, i) => `Row ${i + 1}: ${r.map((v, ci) => `${cols[ci] || ci}=${JSON.stringify(v)}`).join(" | ")}`);
+  const formatted = formatTabularRowsBounded(rows, data?.manifest?.schema?.columns);
   return [{
     sourceName: sanitizeConnectorSourceName("databricks_query.txt"),
-    content: `# Databricks SQL Result\nColumns: ${cols.join(", ")}\n\n${lines.join("\n")}`,
+    content: `# Databricks SQL Result\nColumns: ${formatted.columnsHeader}\n\n${formatted.body}`,
     metadata: { source: baseUrl, section: "Databricks SQL", page: 1 },
   }];
 }
@@ -202,18 +201,16 @@ export async function fetchTursoConnector(input: ConnectorPayload): Promise<Conn
 
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const execResult = data?.results?.[0]?.response?.result;
-  const cols: string[] = (execResult?.cols || []).map((c: any) => c.name);
-  const rows: any[][] = Array.isArray(execResult?.rows) ? execResult.rows.slice(0, input.maxRows || 100) : [];
+  const rows: any[] = Array.isArray(execResult?.rows) ? execResult.rows.slice(0, input.maxRows || 100) : [];
   if (rows.length === 0) throw new Error("Turso query returned 0 rows");
 
-  const lines = rows.map((row, i) => {
-    const vals = row.map((cell: any, ci: number) => `${cols[ci] || ci}=${JSON.stringify(cell?.value ?? null)}`);
-    return `Row ${i + 1}: ${vals.join(" | ")}`;
+  const formatted = formatTabularRowsBounded(rows, execResult?.cols, {
+    extractCell: (cell: any) => cell?.value ?? null,
   });
 
   return [{
     sourceName: sanitizeConnectorSourceName("turso_query.txt"),
-    content: `# Turso / LibSQL Query Result\nColumns: ${cols.join(", ")}\n\n${lines.join("\n")}`,
+    content: `# Turso / LibSQL Query Result\nColumns: ${formatted.columnsHeader}\n\n${formatted.body}`,
     metadata: { source: rawUrl, section: "Turso SQL", page: 1 },
   }];
 }

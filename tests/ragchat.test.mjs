@@ -3126,3 +3126,63 @@ test("54. Loop Sweep 38: BigQuery EXTERNAL_QUERY guard, bounded parseCsv, ADF/No
   }
 });
 
+test("55. Loop Sweep 39: bounded tabular SQL, ClickHouse/Databricks SQL guards, compact JSON, Redis deadline, and route rate-limit/auth/error hardening", async () => {
+  const manyCols = Array.from({ length: 150 }, (_, i) => ({ name: `${"C".repeat(200)}_${i}` }));
+  const hugeRows = Array.from({ length: 400 }, () => Array.from({ length: 150 }, () => "X".repeat(3000)));
+  const boundedTab = connectorTypes.formatTabularRowsBounded(hugeRows, manyCols);
+  assert.equal(boundedTab.columnsHeader.split(", ").length, 100);
+  assert.ok(boundedTab.columnsHeader.split(", ")[0].length <= 128);
+  assert.ok(boundedTab.body.length <= 255_000);
+  assert.ok(boundedTab.body.endsWith("... (truncated)"));
+  assert.doesNotThrow(() => connectorTypes.formatTabularRowsBounded([null, "bad-row"], "not-an-array"));
+
+  for (const badSql of [
+    "SELECT * FROM remote_query('conn', query => 'SELECT 1')",
+    "SELECT * FROM meilisearch('http://127.0.0.1:7700', 'idx')",
+    "SELECT * FROM ytsaurus('http://127.0.0.1', '//home/tbl')",
+    "SELECT * FROM arrowFlight('host:8815', 'ds')",
+    "SELECT * FROM arrowFlightCluster('c', 'host:8815', 'ds')",
+    "SELECT * FROM cluster('default', system, one)",
+    "SELECT * FROM clusterAllReplicas('default', system, one)",
+    "SELECT sleepEachRow(3) FROM numbers(100)",
+    "SELECT * FROM text.`dbfs:/FileStore/secrets.txt`",
+    "SELECT * FROM parquet.`s3://bucket/data`",
+  ]) {
+    assert.throws(() => connectorTypes.assertReadOnlySelect(badSql), /Disallowed SQL keyword/i);
+  }
+
+  const universalSrc = fs.readFileSync("lib/connectors/universal.ts", "utf8");
+  assert.equal(universalSrc.includes("null, 2)"), false);
+
+  const nosqlSrc = fs.readFileSync("lib/connectors/nosql-search.ts", "utf8");
+  assert.ok(nosqlSrc.includes("readDeadline = Date.now() + 15_000"));
+
+  for (const routeFile of [
+    "app/api/v1/query/route.ts",
+    "app/api/v1/ingest/route.ts",
+    "app/api/v1/sql-query/route.ts",
+  ]) {
+    const src = fs.readFileSync(routeFile, "utf8");
+    const postSrc = src.slice(src.indexOf("export async function POST"));
+    const rlPos = postSrc.indexOf("await rateLimit(");
+    const bearerPos = postSrc.indexOf("checkBearerAuth(req)");
+    assert.ok(rlPos > 0 && bearerPos > rlPos, `${routeFile} must run rateLimit before checkBearerAuth`);
+  }
+
+  const connSrc = fs.readFileSync("app/api/connectors/route.ts", "utf8");
+  const connGet = connSrc.slice(connSrc.indexOf("export async function GET"), connSrc.indexOf("export async function POST"));
+  assert.ok(connGet.includes("resolveAuthContext(req)"));
+  assert.ok(connGet.includes("envConfigured: false"));
+  assert.ok(connSrc.includes('isClientError ? sanitizeLog(msg) : "Connector sync failed"'));
+
+  const sqlSrc = fs.readFileSync("app/api/v1/sql-query/route.ts", "utf8");
+  assert.ok(sqlSrc.includes('isClientError ? sanitizeLog(msg) : "SQL query failed"'));
+
+  const uploadSrc = fs.readFileSync("app/api/upload/route.ts", "utf8");
+  const uploadPost = uploadSrc.slice(uploadSrc.indexOf("export async function POST"));
+  const jwtPos = uploadPost.indexOf("process.env.RAGCHAT_JWT_SECRET");
+  const ctPos = uploadPost.indexOf("multipart/form-data");
+  assert.ok(jwtPos > 0 && ctPos > jwtPos, "upload route must verify JWT before content-type check");
+  assert.ok(uploadPost.includes('action: "auth_denied"'));
+});
+

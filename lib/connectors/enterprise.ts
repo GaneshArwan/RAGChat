@@ -1,5 +1,5 @@
 import { canUseServerEnvCreds } from "../config";
-import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, drainResponse, htmlToText, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, drainResponse, formatTabularRowsBounded, htmlToText, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchSalesforceConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const envBase = process.env.SALESFORCE_INSTANCE_URL || "";
@@ -133,14 +133,13 @@ export async function fetchSnowflakeConnector(input: ConnectorPayload): Promise<
     throw new Error(`Snowflake SQL API failed (${res.status})`);
   }
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
-  const cols: string[] = (data?.resultSetMetaData?.rowType || []).map((c: any) => c.name);
-  const rows: any[][] = Array.isArray(data?.data) ? data.data.slice(0, input.maxRows || 100) : [];
+  const rows: any[] = Array.isArray(data?.data) ? data.data.slice(0, input.maxRows || 100) : [];
   if (rows.length === 0) throw new Error("Snowflake query returned 0 rows");
 
-  const lines = rows.map((r, i) => `Row ${i + 1}: ${r.map((v, ci) => `${cols[ci] || ci}=${JSON.stringify(v)}`).join(" | ")}`);
+  const formatted = formatTabularRowsBounded(rows, data?.resultSetMetaData?.rowType);
   return [{
     sourceName: sanitizeConnectorSourceName("snowflake_query.txt"),
-    content: `# Snowflake Query Result\nColumns: ${cols.join(", ")}\n\n${lines.join("\n")}`,
+    content: `# Snowflake Query Result\nColumns: ${formatted.columnsHeader}\n\n${formatted.body}`,
     metadata: { source: baseUrl, section: "Snowflake", page: 1 },
   }];
 }

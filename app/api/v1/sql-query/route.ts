@@ -231,6 +231,10 @@ async function introspectAndRunMysql(
 export async function POST(req: Request) {
   const ip = getClientIp(req);
   try {
+    if (!await rateLimit(ip, undefined, 20, 60000, "v1:sql")) {
+      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
+    }
+
     const authCheck = checkBearerAuth(req);
     if (!authCheck.ok) {
       recordAuditEvent({
@@ -242,10 +246,6 @@ export async function POST(req: Request) {
         status: "blocked",
       });
       return NextResponse.json({ error: authCheck.error }, { status: authCheck.status });
-    }
-
-    if (!await rateLimit(ip, undefined, 20, 60000, "v1:sql")) {
-      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     }
 
     if (process.env.RAGCHAT_JWT_SECRET?.trim()) {
@@ -395,6 +395,6 @@ export async function POST(req: Request) {
     const msg = error?.message || "SQL query failed";
     console.error("[SQL Query] Error:", sanitizeLog(msg));
     const isClientError = /required|prohibited|disallowed|only read-only|unbalanced|blocked|invalid|unsupported|malformed/i.test(msg);
-    return NextResponse.json({ error: sanitizeLog(msg) }, { status: isClientError ? 400 : 500 });
+    return NextResponse.json({ error: isClientError ? sanitizeLog(msg) : "SQL query failed" }, { status: isClientError ? 400 : 500 });
   }
 }

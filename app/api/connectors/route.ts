@@ -28,7 +28,23 @@ export async function GET(req: Request) {
   if (!await rateLimit(ip, undefined, 60, 60000, "connectors:get")) {
     return NextResponse.json({ error: "Too many requests" }, { status: 429 });
   }
-  return NextResponse.json({ connectors: getConnectorCatalog() });
+  const auth = resolveAuthContext(req);
+  if (!auth) {
+    recordAuditEvent({
+      action: "auth_denied",
+      tenantId: "unknown",
+      roles: [],
+      actorIp: ip,
+      details: { endpoint: "/api/connectors", reason: "invalid_jwt" },
+      status: "blocked",
+    });
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  const catalog = getConnectorCatalog();
+  if (auth.authMode === "jwt-verified" && !auth.roles.includes("admin")) {
+    return NextResponse.json({ connectors: catalog.map(c => ({ ...c, envConfigured: false })) });
+  }
+  return NextResponse.json({ connectors: catalog });
 }
 
 export async function POST(req: Request) {
@@ -202,6 +218,6 @@ export async function POST(req: Request) {
     const msg = error?.message || "Connector sync failed";
     console.error("[Connectors] Sync error:", sanitizeLog(msg));
     const isClientError = /required|invalid|must be|must use|must not|prohibited|disallowed|only read-only|unbalanced|blocked|unsupported|malformed/i.test(msg);
-    return NextResponse.json({ error: sanitizeLog(msg) }, { status: isClientError ? 400 : 500 });
+    return NextResponse.json({ error: isClientError ? sanitizeLog(msg) : "Connector sync failed" }, { status: isClientError ? 400 : 500 });
   }
 }

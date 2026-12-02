@@ -32,16 +32,24 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     }
 
-    const contentType = req.headers.get("content-type") || "";
-    if (!contentType.toLowerCase().includes("multipart/form-data")) {
-      return NextResponse.json({ error: "Expected multipart/form-data request" }, { status: 400 });
-    }
-
     if (process.env.RAGCHAT_JWT_SECRET?.trim()) {
       const earlyAuth = resolveAuthContext(req);
       if (!earlyAuth) {
+        recordAuditEvent({
+          action: "auth_denied",
+          tenantId: "unknown",
+          roles: [],
+          actorIp: ip,
+          details: { endpoint: "/api/upload", reason: "invalid_jwt" },
+          status: "blocked",
+        });
         return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
       }
+    }
+
+    const contentType = req.headers.get("content-type") || "";
+    if (!contentType.toLowerCase().includes("multipart/form-data")) {
+      return NextResponse.json({ error: "Expected multipart/form-data request" }, { status: 400 });
     }
 
     let formData: FormData;
@@ -91,6 +99,14 @@ export async function POST(req: Request) {
     const config = configResult.data;
     const auth = resolveAuthContext(req, config.tenantId, config.userRoles);
     if (!auth) {
+      recordAuditEvent({
+        action: "auth_denied",
+        tenantId: "unknown",
+        roles: [],
+        actorIp: ip,
+        details: { endpoint: "/api/upload", reason: "invalid_jwt" },
+        status: "blocked",
+      });
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 

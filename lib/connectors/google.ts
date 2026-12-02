@@ -1,4 +1,4 @@
-import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, drainResponse, encodePathSegment, parseCsv, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, drainResponse, encodePathSegment, formatTabularRowsBounded, parseCsv, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchGmailConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const token = input.apiToken?.trim() || process.env.GMAIL_ACCESS_TOKEN || process.env.GOOGLE_DRIVE_ACCESS_TOKEN || "";
@@ -108,18 +108,18 @@ export async function fetchBigQueryConnector(input: ConnectorPayload): Promise<C
   }
 
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
-  const fields: string[] = (data?.schema?.fields || []).map((f: any) => f.name);
-  const rows: any[] = Array.isArray(data?.rows) ? data.rows : [];
+  const rows: any[] = Array.isArray(data?.rows) ? data.rows.slice(0, Math.min(500, input.maxRows || 100)) : [];
   if (rows.length === 0) throw new Error("BigQuery query returned 0 rows");
 
-  const formatted = rows.map((row: any, idx: number) => {
-    const cells = (row.f || []).map((cell: any, i: number) => `${fields[i] || `col_${i}`}=${JSON.stringify(cell?.v)}`);
-    return `Row ${idx + 1}: ${cells.join(" | ")}`;
+  const formatted = formatTabularRowsBounded(rows, data?.schema?.fields, {
+    extractRow: (row: any) => row?.f,
+    extractCell: (cell: any) => cell?.v ?? null,
+    colFallbackPrefix: "col_",
   });
 
   return [{
     sourceName: sanitizeConnectorSourceName(`bigquery_${projectId}.txt`),
-    content: `# BigQuery (${projectId})\nColumns: ${fields.join(", ")}\n\n${formatted.join("\n")}`,
+    content: `# BigQuery (${projectId})\nColumns: ${formatted.columnsHeader}\n\n${formatted.body}`,
     metadata: { source: `bigquery://${projectId}`, section: "BigQuery Result", page: 1 },
   }];
 }

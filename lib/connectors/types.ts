@@ -799,7 +799,7 @@ export function deduplicateConnectorDocs(docs: ConnectorDocument[]): ConnectorDo
   });
 }
 
-const FORBIDDEN_SQL_WORDS = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|copy|execute|call|do|replace|rename|attach|detach|set|set_config|current_setting|load_file|load_extension|pg_read_file|pg_read_binary_file|pg_ls_[a-z0-9_]+|pg_stat_file|pg_stat_activity|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_hba_file_rules|pg_file_settings|pg_ident_file_mappings|pg_config|pg_notify|pg_advisory_[a-z0-9_]+|pg_try_advisory_[a-z0-9_]+|pg_switch_wal|pg_backup_[a-z0-9_]+|pg_create_restore_point|(?:query|table|database|schema|cursor)_to_xml(?:[a-z0-9_]*)|xml(?:table|parse|forest|root|pi|comment|serialize)|xpath(?:_exists)?|dblink(?:_[a-z0-9_]+)?|lo_(?:import|export|get|put|from_bytea|unlink|open|creat|create|close|lseek(?:64)?|tell(?:64)?|truncate(?:64)?)|loread|lowrite|sleep|benchmark|pg_sleep(?:_for|_until)?|system\$[a-z0-9_]+|external_query|into)\b|\b(?:url|urlCluster|file|fileCluster|s3|s3cluster|remote|remoteSecure|mysql|postgresql|jdbc|odbc|hdfs|hdfsCluster|gcs|gcsCluster|azureBlobStorage|azureBlobStorageCluster|mongodb|redis|sqlite|iceberg(?:S3|Azure|HDFS|Local)?(?:Cluster)?|deltaLake(?:S3|Azure)?(?:Cluster)?|hudi(?:Cluster)?|hive(?:Cluster)?|paimon(?:Cluster)?|cosn(?:Cluster)?|oss(?:Cluster)?|input|executable|executablePool|read_files|http_request)\s*["`]?\s*\(/i;
+const FORBIDDEN_SQL_WORDS = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|copy|execute|call|do|replace|rename|attach|detach|set|set_config|current_setting|load_file|load_extension|pg_read_file|pg_read_binary_file|pg_ls_[a-z0-9_]+|pg_stat_file|pg_stat_activity|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_hba_file_rules|pg_file_settings|pg_ident_file_mappings|pg_config|pg_notify|pg_advisory_[a-z0-9_]+|pg_try_advisory_[a-z0-9_]+|pg_switch_wal|pg_backup_[a-z0-9_]+|pg_create_restore_point|(?:query|table|database|schema|cursor)_to_xml(?:[a-z0-9_]*)|xml(?:table|parse|forest|root|pi|comment|serialize)|xpath(?:_exists)?|dblink(?:_[a-z0-9_]+)?|lo_(?:import|export|get|put|from_bytea|unlink|open|creat|create|close|lseek(?:64)?|tell(?:64)?|truncate(?:64)?)|loread|lowrite|sleep|sleepEachRow|benchmark|pg_sleep(?:_for|_until)?|system\$[a-z0-9_]+|external_query|remote_query|into)\b|\b(?:url|urlCluster|file|fileCluster|s3|s3cluster|remote|remoteSecure|mysql|postgresql|jdbc|odbc|hdfs|hdfsCluster|gcs|gcsCluster|azureBlobStorage|azureBlobStorageCluster|mongodb|redis|sqlite|iceberg(?:S3|Azure|HDFS|Local)?(?:Cluster)?|deltaLake(?:S3|Azure)?(?:Cluster)?|hudi(?:Cluster)?|hive(?:Cluster)?|paimon(?:Cluster)?|cosn(?:Cluster)?|oss(?:Cluster)?|meilisearch|ytsaurus|arrowFlight(?:Cluster)?|cluster(?:AllReplicas)?|input|executable|executablePool|read_files|http_request)\s*["`]?\s*\(|\b(?:text|json|csv|parquet|delta|orc|avro|xml|binaryFile)\s*\.\s*`/i;
 
 function hasBalancedParens(sql: string, escapeSingle: boolean, escapeDouble: boolean): boolean {
   let depth = 0;
@@ -970,4 +970,93 @@ export function formatSqlRowsBounded(
     totalChars += line.length + 1;
   }
   return lines.join("\n");
+}
+
+function serializeBoundedCellValue(v: any, maxCellChars: number): string {
+  if (Buffer.isBuffer(v) || ArrayBuffer.isView(v)) {
+    return JSON.stringify(`[BINARY:${v.byteLength} bytes]`);
+  }
+  if (typeof v === "bigint") {
+    return v.toString();
+  }
+  if (v instanceof Date) {
+    return Number.isNaN(v.getTime()) ? "null" : JSON.stringify(v.toISOString());
+  }
+  if (typeof v === "string") {
+    return v.length > maxCellChars
+      ? JSON.stringify(v.slice(0, maxCellChars) + "...")
+      : JSON.stringify(v);
+  }
+  let raw = "null";
+  try {
+    raw = JSON.stringify(v, function (this: any, k: string, val: any) {
+      const orig = this && typeof this === "object" ? this[k] : val;
+      if (Buffer.isBuffer(orig) || ArrayBuffer.isView(orig)) {
+        return `[BINARY:${orig.byteLength} bytes]`;
+      }
+      if (orig instanceof Date) {
+        return Number.isNaN(orig.getTime()) ? null : orig.toISOString();
+      }
+      if (typeof orig === "bigint") {
+        return orig.toString();
+      }
+      return val;
+    }) ?? "null";
+  } catch {
+    raw = JSON.stringify(String(v));
+  }
+  return raw.length > maxCellChars ? raw.slice(0, maxCellChars) + "..." : raw;
+}
+
+export function formatTabularRowsBounded(
+  rows: unknown[],
+  rawCols: unknown,
+  options?: {
+    extractRow?: (row: any) => unknown;
+    extractCell?: (cell: any) => any;
+    colFallbackPrefix?: string;
+    maxCols?: number;
+    maxHeaderChars?: number;
+    maxCellChars?: number;
+    maxDocChars?: number;
+  }
+): { columnsHeader: string; body: string } {
+  const maxCols = options?.maxCols ?? 100;
+  const maxHeaderChars = options?.maxHeaderChars ?? 128;
+  const maxCellChars = options?.maxCellChars ?? 2000;
+  const maxDocChars = options?.maxDocChars ?? 250_000;
+  const colFallbackPrefix = options?.colFallbackPrefix ?? "";
+  const extractRow = options?.extractRow;
+  const extractCell = options?.extractCell;
+
+  const colsList = Array.isArray(rawCols) ? rawCols.slice(0, maxCols) : [];
+  const cols: string[] = colsList.map((c: any, ci: number) => {
+    const rawName = typeof c === "string" ? c : c?.name;
+    const strName = typeof rawName === "string" && rawName.length > 0 ? rawName : `${colFallbackPrefix}${ci}`;
+    return strName.slice(0, maxHeaderChars);
+  });
+
+  const lines: string[] = [];
+  let totalChars = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const rawCells = extractRow ? extractRow(rows[i]) : rows[i];
+    const cells = Array.isArray(rawCells) ? rawCells.slice(0, maxCols) : [];
+    const parts = cells.map((cell: any, ci: number) => {
+      const colName = cols[ci] ?? `${colFallbackPrefix}${ci}`;
+      const val = extractCell ? extractCell(cell) : cell;
+      return `${colName}=${serializeBoundedCellValue(val, maxCellChars)}`;
+    });
+    const line = `Row ${i + 1}: ${parts.join(" | ")}`;
+    if (totalChars + line.length + 1 > maxDocChars) {
+      lines.push("... (truncated)");
+      break;
+    }
+    lines.push(line);
+    totalChars += line.length + 1;
+  }
+
+  return {
+    columnsHeader: cols.join(", "),
+    body: lines.join("\n"),
+  };
 }

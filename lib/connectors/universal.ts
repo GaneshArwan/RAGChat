@@ -105,12 +105,12 @@ export async function fetchGraphqlConnector(input: ConnectorPayload): Promise<Co
   }
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   if (data?.errors && !data?.data) {
-    throw new Error(`GraphQL returned errors: ${JSON.stringify(data.errors)}`);
+    throw new Error(`GraphQL returned errors: ${JSON.stringify(data.errors).slice(0, 500)}`);
   }
 
   return [{
     sourceName: sanitizeConnectorSourceName(`graphql_${new URL(endpoint).hostname}.json`),
-    content: `# GraphQL Response (${endpoint})\n\n${JSON.stringify(data?.data ?? data, null, 2).slice(0, 60000)}`,
+    content: `# GraphQL Response (${endpoint})\n\n${JSON.stringify(data?.data ?? data).slice(0, 60000)}`,
     metadata: { source: endpoint, section: "GraphQL Query", page: 1 },
   }];
 }
@@ -138,7 +138,7 @@ export async function fetchRestApiConnector(input: ConnectorPayload): Promise<Co
     const parsed = JSON.parse(raw);
     formatted = Array.isArray(parsed)
       ? parsed.slice(0, input.maxRows || 200).map((item, i) => `Record ${i + 1}: ${JSON.stringify(item)}`).join("\n")
-      : JSON.stringify(parsed, null, 2);
+      : JSON.stringify(parsed);
   } catch {
     // Plain text response
   }

@@ -299,7 +299,12 @@ export async function fetchRedisDbConnector(input: ConnectorPayload): Promise<Co
     const MAX_REDIS_TOTAL_CHARS = 250_000;
     const lines: string[] = [];
     let totalChars = 0;
+    const readDeadline = Date.now() + 15_000;
     for (const key of keys) {
+      if (Date.now() > readDeadline) {
+        if (lines.length > 0) lines.push("... (truncated)");
+        break;
+      }
       const type = await client.type(key);
       let line = "";
       if (type === "string") {
