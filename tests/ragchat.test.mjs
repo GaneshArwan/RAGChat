@@ -3086,3 +3086,43 @@ test("53. Loop Sweep 37: Qdrant 404 delete idempotency and Pinecone delete trunc
   }
 });
 
+test("54. Loop Sweep 38: BigQuery EXTERNAL_QUERY guard, bounded parseCsv, ADF/NoSQL recursion depth caps, and pre-body JWT auth", async () => {
+  assert.throws(
+    () =>
+      connectorTypes.assertReadOnlySelect(
+        "SELECT * FROM EXTERNAL_QUERY('projects/p/locations/us/connections/c', '\\x44ELETE FROM users')"
+      ),
+    /Disallowed SQL keyword/i
+  );
+
+  const hugeCsv = "H".repeat(1_200_000) + "\n" + "1\n".repeat(500);
+  const parsedCsv = connectorTypes.parseCsv(hugeCsv);
+  assert.ok(parsedCsv.length > 0 && parsedCsv.length <= 255_000);
+
+  let adfNode = { text: "deep" };
+  let fsNode = { stringValue: "deep" };
+  let dynNode = { S: "deep" };
+  for (let i = 0; i < 5000; i++) {
+    adfNode = { content: [adfNode] };
+    fsNode = { arrayValue: { values: [fsNode] } };
+    dynNode = { L: [dynNode] };
+  }
+  const workMod = require("../.tmp-test/lib/connectors/work.js");
+  const nosqlMod = require("../.tmp-test/lib/connectors/nosql-search.js");
+  assert.equal(workMod.extractAdfText(adfNode), "");
+  assert.doesNotThrow(() => nosqlMod.unwrapFirestoreValue(fsNode));
+  assert.doesNotThrow(() => nosqlMod.unwrapDynamoValue(dynNode));
+
+  for (const [routeFile, fnSig] of [
+    ["app/api/jobs/route.ts", "export async function POST"],
+    ["app/api/v1/ingest/route.ts", "export async function POST"],
+    ["app/api/documents/route.ts", "export async function DELETE"],
+  ]) {
+    const src = fs.readFileSync(routeFile, "utf8");
+    const handlerSrc = src.slice(src.indexOf(fnSig));
+    const jwtPos = handlerSrc.indexOf("process.env.RAGCHAT_JWT_SECRET");
+    const readPos = handlerSrc.indexOf("readRequestJsonBounded");
+    assert.ok(jwtPos > 0 && readPos > jwtPos, `${routeFile} must check JWT before readRequestJsonBounded`);
+  }
+});
+

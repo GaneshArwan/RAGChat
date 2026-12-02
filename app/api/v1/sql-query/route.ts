@@ -248,6 +248,21 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     }
 
+    if (process.env.RAGCHAT_JWT_SECRET?.trim()) {
+      const earlyAuth = resolveAuthContext(req);
+      if (!earlyAuth) {
+        recordAuditEvent({
+          action: "auth_denied",
+          tenantId: "unknown",
+          roles: [],
+          actorIp: ip,
+          details: { endpoint: "/api/v1/sql-query", reason: "invalid_jwt" },
+          status: "blocked",
+        });
+        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      }
+    }
+
     let body: unknown;
     try {
       body = await readRequestJsonBounded(req, 1_048_576);

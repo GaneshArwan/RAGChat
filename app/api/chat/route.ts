@@ -60,6 +60,21 @@ export async function POST(req: Request) {
       return jsonError("Too many requests", 429);
     }
 
+    if (process.env.RAGCHAT_JWT_SECRET?.trim()) {
+      const earlyAuth = resolveAuthContext(req);
+      if (!earlyAuth) {
+        recordAuditEvent({
+          action: "auth_denied",
+          tenantId: "unknown",
+          roles: [],
+          actorIp: ip,
+          details: { endpoint: "/api/chat", reason: "invalid_jwt" },
+          status: "blocked",
+        });
+        return jsonError("Unauthorized: invalid or missing JWT", 401);
+      }
+    }
+
     let body;
     try {
       body = await readRequestJsonBounded(req, 1_048_576);

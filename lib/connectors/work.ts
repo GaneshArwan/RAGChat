@@ -1,12 +1,12 @@
 import { canUseServerEnvCreds } from "../config";
 import { ConnectorDocument, ConnectorPayload, drainResponse, encodePathSegment, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
-function extractAdfText(node: any): string {
-  if (!node) return "";
+export function extractAdfText(node: any, depth: number = 0): string {
+  if (!node || depth > 32) return "";
   if (typeof node === "string") return node;
   if (typeof node.text === "string") return node.text;
   if (Array.isArray(node.content)) {
-    return node.content.map(extractAdfText).join(" ").replace(/\s+/g, " ").trim();
+    return node.content.map((child: any) => extractAdfText(child, depth + 1)).join(" ").replace(/\s+/g, " ").trim();
   }
   return "";
 }

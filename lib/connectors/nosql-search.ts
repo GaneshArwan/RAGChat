@@ -3,7 +3,8 @@ import Redis from "ioredis";
 import { canUseServerEnvCreds } from "../config";
 import { buildRedisClientOptions, ConnectorDocument, ConnectorPayload, drainResponse, encodePathSegment, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
-export function unwrapFirestoreValue(val: any): any {
+export function unwrapFirestoreValue(val: any, depth: number = 0): any {
+  if (depth > 32) return null;
   if (!val || typeof val !== "object") return val;
   if ("stringValue" in val) return val.stringValue;
   if ("integerValue" in val) return Number(val.integerValue);
@@ -11,18 +12,19 @@ export function unwrapFirestoreValue(val: any): any {
   if ("booleanValue" in val) return Boolean(val.booleanValue);
   if ("nullValue" in val) return null;
   if ("timestampValue" in val) return val.timestampValue;
-  if ("arrayValue" in val) return (val.arrayValue?.values || []).map(unwrapFirestoreValue);
+  if ("arrayValue" in val) return (val.arrayValue?.values || []).map((v: any) => unwrapFirestoreValue(v, depth + 1));
   if ("mapValue" in val) {
     const out: Record<string, any> = {};
     for (const [k, v] of Object.entries(val.mapValue?.fields || {})) {
-      out[k] = unwrapFirestoreValue(v);
+      out[k] = unwrapFirestoreValue(v, depth + 1);
     }
     return out;
   }
   return val;
 }
 
-export function unwrapDynamoValue(val: any): any {
+export function unwrapDynamoValue(val: any, depth: number = 0): any {
+  if (depth > 32) return null;
   if (!val || typeof val !== "object") return val;
   if ("S" in val) return val.S;
   if ("N" in val) return Number(val.N);
@@ -30,11 +32,11 @@ export function unwrapDynamoValue(val: any): any {
   if ("NULL" in val) return null;
   if ("SS" in val) return val.SS;
   if ("NS" in val) return (val.NS || []).map(Number);
-  if ("L" in val) return (val.L || []).map(unwrapDynamoValue);
+  if ("L" in val) return (val.L || []).map((v: any) => unwrapDynamoValue(v, depth + 1));
   if ("M" in val) {
     const out: Record<string, any> = {};
     for (const [k, v] of Object.entries(val.M || {})) {
-      out[k] = unwrapDynamoValue(v);
+      out[k] = unwrapDynamoValue(v, depth + 1);
     }
     return out;
   }
