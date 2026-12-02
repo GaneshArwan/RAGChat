@@ -3654,3 +3654,45 @@ test("60. Loop Sweep 44: unconditional MySQL system DB block and Spark/MySQL/Cli
   }
 });
 
+test("61. Loop Sweep 45: try_reflect, sys/innodb_trx, warehouse audit SQL guards, and decoded MySQL DB name", async () => {
+  for (const badSql of [
+    "SELECT try_reflect('java.lang.System', 'getenv', 'DATABRICKS_TOKEN')",
+    "SELECT * FROM sys.processlist",
+    "SELECT * FROM `sys`.`x$processlist`",
+    "SELECT * FROM sys.statement_analysis",
+    "SELECT * FROM app_t, sys.x$session",
+    "SELECT * FROM information_schema.innodb_trx",
+    "SELECT * FROM TABLE(INFORMATION_SCHEMA.QUERY_HISTORY_BY_USER())",
+    "SELECT * FROM TABLE(INFORMATION_SCHEMA.LOGIN_HISTORY())",
+    "SELECT * FROM SNOWFLAKE.ORGANIZATION_USAGE.QUERY_HISTORY",
+    "SELECT dictGet('my_dict', 'secret', 1)",
+    "SELECT dictGetString('my_dict', 'secret', 1)",
+    "SELECT dictHas('my_dict', 1)",
+    "SELECT getSetting('max_memory_usage')",
+    "SELECT getServerSetting('path')",
+    "SELECT * FROM `region-us`.INFORMATION_SCHEMA.JOBS_BY_PROJECT",
+    "SELECT * FROM system.query.history",
+    "SELECT * FROM system.access.audit",
+  ]) {
+    assert.throws(() => connectorTypes.assertReadOnlySelect(badSql), /Disallowed SQL keyword/i);
+  }
+
+  for (const okSql of [
+    "SELECT sys.id, sys.name FROM systems sys LIMIT 10",
+    "SELECT a, sys.id FROM systems sys LIMIT 10",
+    "SELECT name, engine FROM system.tables LIMIT 25",
+  ]) {
+    assert.doesNotThrow(() => connectorTypes.assertReadOnlySelect(okSql));
+  }
+
+  const dec1 = await connectorTypes.buildMysqlClientConfig("mysql://u:p@db.example.com/my%20app", false);
+  const dec2 = await connectorTypes.buildMysqlClientConfig("mysql://u:p@db.example.com//appdb", false);
+  assert.equal(dec1.database, "my app");
+  assert.equal(dec2.database, "appdb");
+
+  const mysqlConnSrc = fs.readFileSync("lib/connectors/sql-databases.ts", "utf8");
+  assert.ok(mysqlConnSrc.includes("String(mysqlConfig.database || \"\")"));
+  const sqlRouteSrc = fs.readFileSync("app/api/v1/sql-query/route.ts", "utf8");
+  assert.ok(sqlRouteSrc.includes("String(dbClientConfig.database || \"\")"));
+});
+

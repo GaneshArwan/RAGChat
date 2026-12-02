@@ -35,7 +35,7 @@ export async function fetchMysqlConnector(input: ConnectorPayload): Promise<Conn
       });
     } else {
       let tables = input.tables || [];
-      const dbName = parsed.pathname.replace(/^\//, "");
+      const dbName = String(mysqlConfig.database || "");
       if (tables.length === 0) {
         const [tblRows] = await conn.query({
           sql: "SELECT table_name FROM information_schema.tables WHERE table_schema = COALESCE(NULLIF(?, ''), DATABASE()) AND table_schema NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') AND table_type = 'BASE TABLE' LIMIT 10",

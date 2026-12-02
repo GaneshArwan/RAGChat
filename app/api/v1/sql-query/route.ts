@@ -347,7 +347,7 @@ export async function POST(req: Request) {
         ? await introspectAndRunPostgres(dbClientConfig, maxRows, buildSql)
         : await introspectAndRunMysql(
             dbClientConfig,
-            parsedUrl.pathname.replace(/^\//, ""),
+            String(dbClientConfig.database || ""),
             maxRows,
             buildSql
           );
