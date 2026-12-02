@@ -38,15 +38,11 @@ export async function fetchMysqlConnector(input: ConnectorPayload): Promise<Conn
       const dbName = parsed.pathname.replace(/^\//, "");
       if (tables.length === 0) {
         const [tblRows] = await conn.query({
-          sql: "SELECT table_name FROM information_schema.tables WHERE table_schema = COALESCE(NULLIF(?, ''), DATABASE()) AND table_type = 'BASE TABLE' LIMIT 10",
+          sql: "SELECT table_name FROM information_schema.tables WHERE table_schema = COALESCE(NULLIF(?, ''), DATABASE()) AND table_schema NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') AND table_type = 'BASE TABLE' LIMIT 10",
           values: [dbName],
           timeout: 10000,
         });
         tables = (Array.isArray(tblRows) ? tblRows : []).map((r: any) => String(r.table_name || r.TABLE_NAME));
-      }
-
-      if (input.tables?.length && ["mysql", "information_schema", "performance_schema", "sys"].includes(dbName.toLowerCase())) {
-        throw new Error("Disallowed MySQL system database");
       }
 
       for (const tbl of tables.slice(0, 10)) {

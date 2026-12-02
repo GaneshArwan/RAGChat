@@ -307,6 +307,18 @@ export async function buildMysqlClientConfig(
   if (!["mysql:", "mysql2:"].includes(parsed.protocol)) {
     throw new Error("Invalid MySQL URL protocol");
   }
+  const rawDb = parsed.pathname.replace(/^\/+/, "");
+  let dbName: string | undefined;
+  if (rawDb) {
+    try {
+      dbName = decodeURIComponent(rawDb);
+    } catch {
+      throw new Error("Invalid MySQL database name");
+    }
+  }
+  if (dbName && ["mysql", "information_schema", "performance_schema", "sys"].includes(dbName.toLowerCase())) {
+    throw new Error("Disallowed MySQL system database");
+  }
   let host = parsed.hostname.replace(/^\[|\]$/g, "");
   if (isClientSupplied) {
     assertSafeDbUrlParams(parsed);
@@ -320,7 +332,7 @@ export async function buildMysqlClientConfig(
     port: parsed.port ? parseInt(parsed.port, 10) : 3306,
     user: parsed.username ? decodeURIComponent(parsed.username) : undefined,
     password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
-    database: parsed.pathname.replace(/^\//, "") || undefined,
+    database: dbName || undefined,
     multipleStatements: false,
     ssl: useSsl ? buildTlsOptions(parsed.hostname) : undefined,
     connectTimeout: 8000,
@@ -799,7 +811,7 @@ export function deduplicateConnectorDocs(docs: ConnectorDocument[]): ConnectorDo
   });
 }
 
-const FORBIDDEN_SQL_WORDS = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|copy|execute|call|do|replace|rename|attach|detach|set|set_config|current_setting|load_file|load_extension|pg_read_file|pg_read_binary_file|pg_ls_[a-z0-9_]+|pg_stat_file|pg_stat_activity|pg_stat_get_activity|pg_stat_get_backend_activity|pg_stat_get_backend_idset|pg_settings|pg_show_all_settings|pg_show_all_file_settings|pg_authid|pg_shadow|pg_user_mappings?|user_mapping_options|_pg_user_mappings|pg_subscription|pg_largeobject|pg_stat_(?:get_)?wal_receiver|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_hba_file_rules|pg_file_settings|pg_ident_file_mappings|pg_config|pg_notify|pg_advisory_[a-z0-9_]+|pg_try_advisory_[a-z0-9_]+|pg_switch_wal|pg_backup_[a-z0-9_]+|pg_create_restore_point|(?:query|table|database|schema|cursor)_to_xml(?:[a-z0-9_]*)|xml(?:table|parse|forest|root|pi|comment|serialize)|xpath(?:_exists)?|dblink(?:_[a-z0-9_]+)?|lo_(?:import|export|get|put|from_bytea|unlink|open|creat|create|close|lseek(?:64)?|tell(?:64)?|truncate(?:64)?)|loread|lowrite|sleep|sleepEachRow|benchmark|pg_sleep(?:_for|_until)?|system\$[a-z0-9_]+|external_query|remote_query|into)\b|\b(?:url|urlCluster|file|fileCluster|s3|s3cluster|remote|remoteSecure|mysql|postgresql|jdbc|odbc|hdfs|hdfsCluster|gcs|gcsCluster|azureBlobStorage|azureBlobStorageCluster|mongodb|redis|sqlite|iceberg(?:S3|Azure|HDFS|Local)?(?:Cluster)?|deltaLake(?:S3|Azure|Local)?(?:Cluster)?|hudi(?:Cluster)?|hive(?:Cluster)?|paimon(?:Cluster)?|cosn(?:Cluster)?|oss(?:Cluster)?|meilisearch|ytsaurus|arrowFlight(?:Cluster)?|cluster(?:AllReplicas)?|input|executable|executablePool|read_files|read_kafka|read_kinesis|read_pubsub|read_pulsar|read_statestore|read_state_metadata|http_request|secret|list_secrets|get_lock|release_lock|release_all_locks)\s*["`]?\s*\(|\bmysql["`]?\s*\.\s*["`]?(?:user|servers|slave_master_info|global_priv)\b|\b(?:information_schema|performance_schema)["`]?\s*\.\s*["`]?(?:processlist|user_mapping_options|_pg_user_mappings|user_mappings|threads|events_statements_(?:current|history(?:_long)?))\b|\bsystem["`]?\s*\.\s*["`]?(?:named_collections|processes|query_log)\b|\b(?:text|json|csv|parquet|delta|orc|avro|xml|binaryFile|libsvm|iceberg|hudi)`?\s*\.\s*`|\.\s*`[^`]*(?:\/|:\\)/i;
+const FORBIDDEN_SQL_WORDS = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|copy|execute|call|do|replace|rename|attach|detach|set|set_config|current_setting|load_file|load_extension|pg_read_file|pg_read_binary_file|pg_ls_[a-z0-9_]+|pg_stat_file|pg_stat_activity|pg_stat_get_activity|pg_stat_get_backend_activity|pg_stat_get_backend_idset|pg_settings|pg_show_all_settings|pg_show_all_file_settings|pg_authid|pg_shadow|pg_user_mappings?|user_mapping_options|_pg_user_mappings|pg_subscription|pg_largeobject|pg_stat_(?:get_)?wal_receiver|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_hba_file_rules|pg_file_settings|pg_ident_file_mappings|pg_config|pg_notify|pg_advisory_[a-z0-9_]+|pg_try_advisory_[a-z0-9_]+|pg_switch_wal|pg_backup_[a-z0-9_]+|pg_create_restore_point|(?:query|table|database|schema|cursor)_to_xml(?:[a-z0-9_]*)|xml(?:table|parse|forest|root|pi|comment|serialize)|xpath(?:_exists)?|dblink(?:_[a-z0-9_]+)?|lo_(?:import|export|get|put|from_bytea|unlink|open|creat|create|close|lseek(?:64)?|tell(?:64)?|truncate(?:64)?)|loread|lowrite|sleep|sleepEachRow|benchmark|pg_sleep(?:_for|_until)?|system\$[a-z0-9_]+|external_query|remote_query|into)\b|\b(?:url|urlCluster|file|fileCluster|s3|s3cluster|remote|remoteSecure|mysql|postgresql|jdbc|odbc|hdfs|hdfsCluster|gcs|gcsCluster|azureBlobStorage|azureBlobStorageCluster|mongodb|redis|sqlite|iceberg(?:S3|Azure|HDFS|Local)?(?:Cluster)?|deltaLake(?:S3|Azure|Local)?(?:Cluster)?|hudi(?:Cluster)?|hive(?:Cluster)?|paimon(?:Cluster)?|cosn(?:Cluster)?|oss(?:Cluster)?|meilisearch|ytsaurus|arrowFlight(?:Cluster)?|cluster(?:AllReplicas)?|input|executable|executablePool|read_files|read_kafka|read_kinesis|read_pubsub|read_pulsar|read_statestore|read_state_metadata|http_request|secret|list_secrets|get_lock|release_lock|release_all_locks|reflect|java_method|dictionary|result_scan|wait_for_executed_gtid_set|wait_until_sql_thread_after_gtids|master_pos_wait|source_pos_wait)\s*["`]?\s*\(|\b(?:mysql|performance_schema|account_usage)["`]?\s*\.\s*["`]?[a-z0-9_]+\b|\binformation_schema["`]?\s*\.\s*["`]?(?:processlist|user_mapping_options|_pg_user_mappings|user_mappings|(?:global|session)_variables|query_history)\b|\bsystem["`]?\s*\.\s*["`]?(?:named_collections|processes|query_log|query_thread_log|query_views_log|text_log|server_settings|settings|zookeeper|users|grants|role_grants|settings_profile_elements|dictionaries|trace_log|session_log|opentelemetry_span_log)\b|\b(?:text|json|csv|parquet|delta|orc|avro|xml|binaryFile|libsvm|iceberg|hudi)`?\s*\.\s*`|\.\s*`[^`]*(?:\/|:\\)/i;
 
 function hasBalancedParens(sql: string, escapeSingle: boolean, escapeDouble: boolean): boolean {
   let depth = 0;

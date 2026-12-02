@@ -3605,3 +3605,52 @@ test("59. Loop Sweep 43: Postgres/MySQL table target guards and secret/lock/syst
   assert.ok(dbSrc.includes("assertSafePgTableTarget(tbl)"));
 });
 
+test("60. Loop Sweep 44: unconditional MySQL system DB block and Spark/MySQL/ClickHouse/Snowflake SQL guardrails", async () => {
+  for (const sysUrl of [
+    "mysql://u:p@db.example.com/mysql",
+    "mysql://u:p@db.example.com/%6dysql",
+    "mysql://u:p@db.example.com/information_schema",
+    "mysql://u:p@db.example.com/performance_schema",
+    "mysql://u:p@db.example.com/sys",
+  ]) {
+    await assert.rejects(
+      () => connectorTypes.buildMysqlClientConfig(sysUrl, false),
+      /Disallowed MySQL system database/i
+    );
+  }
+  const okCfg = await connectorTypes.buildMysqlClientConfig("mysql://u:p@db.example.com/appdb", false);
+  assert.equal(okCfg.database, "appdb");
+
+  for (const badSql of [
+    "SELECT reflect('java.lang.System', 'getenv')",
+    "SELECT java_method('java.lang.System', 'getenv')",
+    "SELECT * FROM mysql.password_history",
+    "SELECT query_sample_text FROM performance_schema.events_statements_summary_by_digest",
+    "SELECT * FROM performance_schema.user_variables_by_thread",
+    "SELECT * FROM performance_schema.variables_by_thread",
+    "SELECT * FROM performance_schema.global_variables",
+    "SELECT * FROM performance_schema.persisted_variables",
+    "SELECT * FROM information_schema.global_variables",
+    "SELECT * FROM information_schema.session_variables",
+    "SELECT WAIT_FOR_EXECUTED_GTID_SET('00000000-0000-0000-0000-000000000000:1', 60)",
+    "SELECT * FROM system.query_thread_log",
+    "SELECT * FROM system.query_views_log",
+    "SELECT * FROM system.zookeeper WHERE path = '/'",
+    "SELECT * FROM system.server_settings",
+    "SELECT * FROM dictionary('ext_dict')",
+    "SELECT * FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))",
+    "SELECT * FROM TABLE(INFORMATION_SCHEMA.QUERY_HISTORY())",
+    "SELECT * FROM snowflake.account_usage.query_history",
+  ]) {
+    assert.throws(() => connectorTypes.assertReadOnlySelect(badSql), /Disallowed SQL keyword/i);
+  }
+
+  for (const okSql of [
+    "SELECT table_name FROM information_schema.tables LIMIT 10",
+    "SELECT name, engine FROM system.tables LIMIT 25",
+    "SELECT id, dictionary FROM books LIMIT 10",
+  ]) {
+    assert.doesNotThrow(() => connectorTypes.assertReadOnlySelect(okSql));
+  }
+});
+

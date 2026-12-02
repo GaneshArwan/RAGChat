@@ -163,6 +163,7 @@ async function introspectAndRunMysql(
       sql: `SELECT table_name, column_name, data_type
        FROM information_schema.columns
        WHERE table_schema = COALESCE(NULLIF(?, ''), DATABASE())
+         AND table_schema NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')
        ORDER BY table_name, ordinal_position
        LIMIT 150`,
       values: [dbName],
