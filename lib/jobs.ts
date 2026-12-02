@@ -319,7 +319,7 @@ export function checkDeltaHash(
 
 export async function cleanupStaleVersions(
   tenantId: string,
-  entries: Array<{ filename: string }>,
+  entries: Array<{ filename: string; storeKey?: string }>,
   adapter: IVectorStoreAdapter,
   ingestVersion: string
 ): Promise<Set<string>> {
@@ -329,6 +329,7 @@ export async function cleanupStaleVersions(
       await adapter.deleteByFilename(entry.filename, tenantId, ingestVersion);
     } catch (err: any) {
       failed.add(entry.filename);
+      clearContentHash(tenantId, entry.filename, entry.storeKey);
       console.warn("[Jobs] Stale version cleanup failed:", sanitizeLog(err?.message || "Unknown error"));
     }
   }

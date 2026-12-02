@@ -105,7 +105,7 @@ function extractWebhookDocs(
     }
   }
 
-  if (provider === "jira" && payload.issue?.key) {
+  if (provider === "jira" && payload.issue?.key && payload.webhookEvent !== "jira:issue_deleted") {
     const key = sanitizeConnectorSourceName(String(payload.issue.key));
     const summary = payload.issue.fields?.summary || "";
     const description = payload.issue.fields?.description || "";
@@ -233,8 +233,9 @@ export async function POST(
       .replace(/[^a-zA-Z0-9_-]/g, "")
       .slice(0, 64) || "default";
 
-    const docsToSync = extractWebhookDocs(provider, payload);
     const docsToDelete = extractWebhookDeletions(provider, payload);
+    const deleteSet = new Set(docsToDelete);
+    const docsToSync = extractWebhookDocs(provider, payload).filter((d) => !deleteSet.has(d.filename));
     if (docsToSync.length === 0 && docsToDelete.length === 0) {
       return NextResponse.json({ accepted: true, queued: false, message: "No indexable webhook content" });
     }

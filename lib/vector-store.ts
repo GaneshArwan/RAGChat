@@ -268,8 +268,27 @@ export function sanitizePgText(str: string): string {
   return str.replace(/\u0000/g, "");
 }
 
+function stripPgNullsDeep(val: unknown): unknown {
+  if (typeof val === "string") {
+    return val.replace(/\u0000/g, "");
+  }
+  if (Array.isArray(val)) {
+    return val.map(stripPgNullsDeep);
+  }
+  if (val && typeof val === "object" && !(val instanceof Date)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (v !== undefined) {
+        out[k.replace(/\u0000/g, "")] = stripPgNullsDeep(v);
+      }
+    }
+    return out;
+  }
+  return val;
+}
+
 export function sanitizePgJson(obj: unknown): string {
-  return (JSON.stringify(obj ?? {}) || "{}").replace(/\\u0000/g, "");
+  return JSON.stringify(stripPgNullsDeep(obj ?? {})) || "{}";
 }
 
 export class QdrantAdapter implements IVectorStoreAdapter {
@@ -959,30 +978,42 @@ export class PgVectorAdapter implements IVectorStoreAdapter {
     const cacheKey = this.getTableCacheKey();
     if (pgvectorEnsuredTables.has(cacheKey)) return;
 
-    const ext = await client.query("SELECT 1 FROM pg_extension WHERE extname = 'vector'");
-    if ((ext.rowCount ?? 0) === 0) {
-      await client.query("CREATE EXTENSION IF NOT EXISTS vector");
+    await client.query("BEGIN");
+    try {
+      const ext = await client.query("SELECT 1 FROM pg_extension WHERE extname = 'vector'");
+      if ((ext.rowCount ?? 0) === 0) {
+        await client.query("SELECT pg_advisory_xact_lock(hashtext('pgvector:ensure:extension'))");
+        const extRecheck = await client.query("SELECT 1 FROM pg_extension WHERE extname = 'vector'");
+        if ((extRecheck.rowCount ?? 0) === 0) {
+          await client.query("CREATE EXTENSION IF NOT EXISTS vector");
+        }
+      }
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`pgvector:ensure:${this.table}`]);
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS "${this.table}" (
+          id TEXT PRIMARY KEY,
+          tenant_id TEXT NOT NULL,
+          filename TEXT NOT NULL,
+          ingest_version TEXT NOT NULL DEFAULT '',
+          content TEXT NOT NULL,
+          metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+          embedding vector NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      const idxNames = formatPgVectorIndexNames(this.table);
+      await client.query(
+        `CREATE INDEX IF NOT EXISTS "${idxNames.tenantFile}" ON "${this.table}" (tenant_id, filename)`
+      );
+      await client.query(
+        `CREATE INDEX IF NOT EXISTS "${idxNames.tenantVer}" ON "${this.table}" (tenant_id, filename, ingest_version)`
+      );
+      await client.query("COMMIT");
+      addBoundedCacheKey(pgvectorEnsuredTables, cacheKey);
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
     }
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS "${this.table}" (
-        id TEXT PRIMARY KEY,
-        tenant_id TEXT NOT NULL,
-        filename TEXT NOT NULL,
-        ingest_version TEXT NOT NULL DEFAULT '',
-        content TEXT NOT NULL,
-        metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
-        embedding vector NOT NULL,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      )
-    `);
-    const idxNames = formatPgVectorIndexNames(this.table);
-    await client.query(
-      `CREATE INDEX IF NOT EXISTS "${idxNames.tenantFile}" ON "${this.table}" (tenant_id, filename)`
-    );
-    await client.query(
-      `CREATE INDEX IF NOT EXISTS "${idxNames.tenantVer}" ON "${this.table}" (tenant_id, filename, ingest_version)`
-    );
-    addBoundedCacheKey(pgvectorEnsuredTables, cacheKey);
   }
 
   async indexDocuments(docs: Document[]): Promise<void> {

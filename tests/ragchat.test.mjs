@@ -2721,3 +2721,59 @@ test("49. Loop Sweep 33: Slack out-of-range ts guard, Redis zset/empty guard, an
   }
 });
 
+test("50. Loop Sweep 34: Jira delete-only guard, literal \\u0000 JSONB safety, failed cleanup hash clear, and advisory DDL lock", async () => {
+  const sanitizedJson = vectorStore.sanitizePgJson({
+    section: "Strip \\u0000 bytes",
+    raw: "a\u0000b",
+    "k\u0000ey": ["\\u0000", "x\u0000y"],
+  });
+  assert.deepEqual(JSON.parse(sanitizedJson), {
+    section: "Strip \\u0000 bytes",
+    raw: "ab",
+    key: ["\\u0000", "xy"],
+  });
+
+  const dummyAdapter = {
+    provider: "chroma",
+    async indexDocuments() {},
+    async similaritySearchWithScore() { return []; },
+    async getAllByFilenames() { return []; },
+    async listDocuments() { return []; },
+    async healthCheck() { return true; },
+    async deleteByFilename() {
+      throw new Error("delete timeout");
+    },
+  };
+  const deltaV1 = jobs.checkDeltaHash("t-s34", "policy.md", "v1 content", dummyAdapter, {
+    storeIndex: "rag-chat",
+    allowedRoles: ["member"],
+    enablePiiRedaction: false,
+  });
+  jobs.commitContentHashes("t-s34", [{ filename: "policy.md", hash: deltaV1.hash, storeKey: deltaV1.storeKey }]);
+  const deltaV2 = jobs.checkDeltaHash("t-s34", "policy.md", "v2 content", dummyAdapter, {
+    storeIndex: "rag-chat",
+    allowedRoles: ["member"],
+    enablePiiRedaction: false,
+  });
+  const failed = await jobs.cleanupStaleVersions(
+    "t-s34",
+    [{ filename: "policy.md", storeKey: deltaV2.storeKey }],
+    dummyAdapter,
+    "ver-2"
+  );
+  assert.equal(failed.has("policy.md"), true);
+  const deltaRollback = jobs.checkDeltaHash("t-s34", "policy.md", "v1 content", dummyAdapter, {
+    storeIndex: "rag-chat",
+    allowedRoles: ["member"],
+    enablePiiRedaction: false,
+  });
+  assert.equal(deltaRollback.changed, true);
+
+  const webhookSrc = fs.readFileSync("app/api/webhooks/[provider]/route.ts", "utf8");
+  assert.ok(webhookSrc.includes('payload.webhookEvent !== "jira:issue_deleted"'));
+  assert.ok(webhookSrc.includes("filter((d) => !deleteSet.has(d.filename))"));
+
+  const vsSrc = fs.readFileSync("lib/vector-store.ts", "utf8");
+  assert.ok(vsSrc.includes("pg_advisory_xact_lock"));
+});
+
