@@ -24,7 +24,7 @@ interface ConnectorsHubModalProps {
   onClose: () => void;
   config: AppConfig;
   isConfigComplete: boolean;
-  onSyncSuccess: (files: string[], message: string) => void;
+  onSyncSuccess: (files: string[], message: string, partial?: boolean) => void;
   onNotify: (message: string, type: "error" | "success" | "info") => void;
 }
 
@@ -231,7 +231,12 @@ export function ConnectorsHubModal({
         return;
       }
 
-      onSyncSuccess(data.indexedFiles || [], data.message || "Connector synced");
+      const isPartial = res.status === 207 || (Array.isArray(data.staleCleanupFailed) && data.staleCleanupFailed.length > 0);
+      onSyncSuccess(
+        data.indexedFiles || [],
+        isPartial ? (data.warning || data.message || "Synced with stale version cleanup failures") : (data.message || "Connector synced"),
+        isPartial
+      );
       handleClose();
     } catch (err: any) {
       onNotify(err?.message || "Connector sync failed", "error");

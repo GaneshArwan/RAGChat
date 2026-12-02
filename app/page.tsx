@@ -374,13 +374,20 @@ export default function RAGChatPage() {
         const uploadedNames: string[] = Array.isArray(data.indexedFiles) && data.indexedFiles.length > 0
           ? data.indexedFiles
           : Array.from(files).map(f => f.name);
-        setUploadStatus("Success!");
+        const staleFailed: string[] = Array.isArray(data.staleCleanupFailed) ? data.staleCleanupFailed : [];
+        const isPartial = response.status === 207 || staleFailed.length > 0;
+        setUploadStatus(isPartial ? "Partial: stale cleanup failed" : "Success!");
         setIndexedDocuments(prev => {
           const updated = [...prev];
           uploadedNames.forEach(name => { if (!updated.find(d => d.name === name)) updated.push({ name, active: true }); });
           return updated;
         });
-        if (Array.isArray(data.skippedFiles) && data.skippedFiles.length > 0) {
+        if (isPartial) {
+          setNotification({
+            message: data.warning || `Indexed new version, but failed to remove previous versions for: ${staleFailed.join(", ")}`,
+            type: 'error',
+          });
+        } else if (Array.isArray(data.skippedFiles) && data.skippedFiles.length > 0) {
           setNotification({ message: `Skipped files: ${data.skippedFiles.join(", ")}`, type: 'info' });
         }
         setTimeout(() => setUploadStatus(null), 3000);
@@ -1454,7 +1461,7 @@ export default function RAGChatPage() {
         config={config}
         isConfigComplete={isConfigComplete}
         onNotify={(message, type) => setNotification({ message, type })}
-        onSyncSuccess={(syncedFiles, message) => {
+        onSyncSuccess={(syncedFiles, message, partial) => {
           setIndexedDocuments(prev => {
             const updated = [...prev];
             syncedFiles.forEach(name => {
@@ -1462,7 +1469,7 @@ export default function RAGChatPage() {
             });
             return updated;
           });
-          setNotification({ message, type: 'success' });
+          setNotification({ message, type: partial ? 'error' : 'success' });
         }}
       />
 

@@ -3310,7 +3310,8 @@ test("57. Loop Sweep 41: Qdrant/Pinecone partial batch rollback, masked job.erro
     });
     await assert.rejects(() => qAdapter.indexDocuments(docs150), /Qdrant upsert failed \(502\)/);
     assert.equal(qdrantUploadedBatch1Ids.length, 100);
-    assert.deepEqual(qdrantRollbackIds, qdrantUploadedBatch1Ids);
+    assert.equal(qdrantRollbackIds.length, 150);
+    assert.deepEqual(qdrantRollbackIds.slice(0, 100), qdrantUploadedBatch1Ids);
 
     const pAdapter = vectorStore.getVectorStoreAdapter({
       provider: "custom",
@@ -3325,7 +3326,8 @@ test("57. Loop Sweep 41: Qdrant/Pinecone partial batch rollback, masked job.erro
     });
     await assert.rejects(() => pAdapter.indexDocuments(docs150), /Pinecone upsert failed \(502\)/);
     assert.equal(pineconeUploadedBatch1Ids.length, 100);
-    assert.deepEqual(pineconeRollbackIds, pineconeUploadedBatch1Ids);
+    assert.equal(pineconeRollbackIds.length, 150);
+    assert.deepEqual(pineconeRollbackIds.slice(0, 100), pineconeUploadedBatch1Ids);
   } finally {
     if (prevAllow === undefined) delete process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS;
     else process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS = prevAllow;
@@ -3382,5 +3384,173 @@ test("57. Loop Sweep 41: Qdrant/Pinecone partial batch rollback, masked job.erro
   const docsSrc = fs.readFileSync("app/api/documents/route.ts", "utf8");
   const delSection = docsSrc.slice(docsSrc.indexOf("withDocumentLocks(tenantId, storeKey, [filename]"));
   assert.ok(delSection.indexOf("clearContentHash(tenantId, filename, storeKey)") < delSection.indexOf("adapter.deleteByFilename(filename, tenantId)"));
+});
+
+test("58. Loop Sweep 42: in-flight 5xx/network rollback (not 4xx), Postgres/MySQL/Spark FQCN SQL guards, and UI HTTP 207 handling", async () => {
+  let qdrantMode = "504-single";
+  let qdrantAttempt = 0;
+  let qdrantBatch1Ids = [];
+  let qdrantRolledBack = [];
+  let pineconeMode = "net-drop-single";
+  let pineconeAttempt = 0;
+  let pineconeBatch1Ids = [];
+  let pineconeRolledBack = [];
+
+  const mockSrv = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      if (req.url === "/api/embed") {
+        const parsed = JSON.parse(body);
+        const count = Array.isArray(parsed.input) ? parsed.input.length : 1;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ embeddings: Array.from({ length: count }, () => [0.1, 0.2, 0.3]) }));
+        return;
+      }
+      if (req.method === "GET" && req.url === "/collections/rb2-col") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ result: { status: "green" } }));
+        return;
+      }
+      if (req.method === "PUT" && req.url === "/collections/rb2-col/index") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ result: { operation_id: 1 } }));
+        return;
+      }
+      if (req.method === "PUT" && req.url?.startsWith("/collections/rb2-col/points")) {
+        qdrantAttempt++;
+        if (qdrantMode === "504-single") {
+          res.writeHead(504, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ status: { error: "Gateway Timeout" } }));
+        } else if (qdrantAttempt === 1) {
+          qdrantBatch1Ids = JSON.parse(body).points.map((p) => p.id);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ result: { status: "completed" } }));
+        } else {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ status: { error: "Bad Request" } }));
+        }
+        return;
+      }
+      if (req.method === "POST" && req.url?.startsWith("/collections/rb2-col/points/delete")) {
+        qdrantRolledBack.push(...(JSON.parse(body).points || []));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ result: { status: "completed" } }));
+        return;
+      }
+      if (req.url === "/vectors/upsert") {
+        pineconeAttempt++;
+        if (pineconeMode === "net-drop-single") {
+          req.socket.destroy();
+          return;
+        }
+        if (pineconeAttempt === 1) {
+          pineconeBatch1Ids = JSON.parse(body).vectors.map((v) => v.id);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ upsertedCount: 100 }));
+        } else {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ message: "Bad Request" }));
+        }
+        return;
+      }
+      if (req.url === "/vectors/delete") {
+        pineconeRolledBack.push(...(JSON.parse(body).ids || []));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({}));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+  await new Promise((resolve) => mockSrv.listen(0, "127.0.0.1", resolve));
+  const port = mockSrv.address().port;
+  const prevAllow = process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS;
+  process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS = "true";
+  try {
+    const docs50 = Array.from({ length: 50 }, (_, i) => new Document({
+      pageContent: `chunk ${i}`,
+      metadata: { filename: "single.pdf", tenantId: "default", allowedRoles: "*" },
+    }));
+    const docs150 = Array.from({ length: 150 }, (_, i) => new Document({
+      pageContent: `chunk ${i}`,
+      metadata: { filename: "multi.pdf", tenantId: "default", allowedRoles: "*" },
+    }));
+    const qAdapter = vectorStore.getVectorStoreAdapter({
+      provider: "custom",
+      modelId: "llama3",
+      baseUrl: `http://127.0.0.1:${port}`,
+      embeddingProvider: "custom",
+      embeddingBaseUrl: `http://127.0.0.1:${port}`,
+      vectorStoreProvider: "qdrant",
+      vectorStoreUrl: `http://127.0.0.1:${port}`,
+      vectorStoreIndex: "rb2-col",
+      tenantId: "default",
+    });
+    await assert.rejects(() => qAdapter.indexDocuments(docs50), /Qdrant upsert failed \(504\)/);
+    assert.equal(qdrantRolledBack.length, 50);
+
+    qdrantRolledBack = [];
+    qdrantAttempt = 0;
+    qdrantMode = "400-batch2";
+    await assert.rejects(() => qAdapter.indexDocuments(docs150), /Qdrant upsert failed \(400\)/);
+    assert.deepEqual(qdrantRolledBack, qdrantBatch1Ids);
+
+    const pAdapter = vectorStore.getVectorStoreAdapter({
+      provider: "custom",
+      modelId: "llama3",
+      baseUrl: `http://127.0.0.1:${port}`,
+      embeddingProvider: "custom",
+      embeddingBaseUrl: `http://127.0.0.1:${port}`,
+      vectorStoreProvider: "pinecone",
+      vectorStoreUrl: `http://127.0.0.1:${port}`,
+      vectorStoreApiKey: "pc-test-key",
+      tenantId: "default",
+    });
+    await assert.rejects(() => pAdapter.indexDocuments(docs50));
+    assert.equal(pineconeRolledBack.length, 50);
+
+    pineconeRolledBack = [];
+    pineconeAttempt = 0;
+    pineconeMode = "400-batch2";
+    await assert.rejects(() => pAdapter.indexDocuments(docs150), /Pinecone upsert failed \(400\)/);
+    assert.deepEqual(pineconeRolledBack, pineconeBatch1Ids);
+  } finally {
+    if (prevAllow === undefined) delete process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS;
+    else process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS = prevAllow;
+    await connectorTypes.closeSafeDispatcher();
+    await new Promise((resolve) => mockSrv.close(resolve));
+  }
+
+  for (const badSql of [
+    "SELECT pg_stat_get_backend_activity(s) FROM pg_stat_get_backend_idset() AS s",
+    "SELECT * FROM pg_user_mappings",
+    "SELECT * FROM pg_user_mapping",
+    "SELECT * FROM pg_subscription",
+    "SELECT loid, data FROM pg_largeobject",
+    "SELECT * FROM pg_stat_wal_receiver",
+    "SELECT * FROM pg_stat_get_wal_receiver()",
+    "SELECT user, host, authentication_string FROM mysql.user",
+    "SELECT * FROM mysql.servers",
+    "SELECT * FROM mysql.slave_master_info",
+    "SELECT * FROM mysql.global_priv",
+    "SELECT * FROM information_schema.processlist",
+    "SELECT * FROM performance_schema.processlist",
+    "SELECT * FROM read_statestore('/Volumes/cat/sch/vol/chk')",
+    "SELECT * FROM read_state_metadata('s3://bucket/chk')",
+    "SELECT * FROM `org.apache.spark.sql.execution.datasources.text.TextFileFormat`.`dbfs:/etc/passwd`",
+  ]) {
+    assert.throws(() => connectorTypes.assertReadOnlySelect(badSql), /Disallowed SQL keyword/i);
+  }
+
+  const pageSrc = fs.readFileSync("app/page.tsx", "utf8");
+  assert.ok(pageSrc.includes("response.status === 207"));
+  assert.ok(pageSrc.includes("staleCleanupFailed"));
+  assert.ok(pageSrc.includes("type: partial ? 'error' : 'success'"));
+
+  const modalsSrc = fs.readFileSync("components/EnterpriseModals.tsx", "utf8");
+  assert.ok(modalsSrc.includes("res.status === 207"));
+  assert.ok(modalsSrc.includes("staleCleanupFailed"));
 });
 
