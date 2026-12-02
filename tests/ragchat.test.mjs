@@ -3696,3 +3696,52 @@ test("61. Loop Sweep 45: try_reflect, sys/innodb_trx, warehouse audit SQL guards
   assert.ok(sqlRouteSrc.includes("String(dbClientConfig.database || \"\")"));
 });
 
+test("62. Loop Sweep 46: schema/namespace allowlists, MySQL @@ variables, pg_stat_*/pragma_*, and sys comma-join guards", async () => {
+  for (const badSql of [
+    "SELECT @@datadir, @@global.secure_file_priv",
+    "SELECT @@global.ssl_key",
+    "SELECT 1, @@version_compile_os",
+    "SELECT CONCAT(@@datadir, '/x')",
+    "SELECT @@`secure_file_priv`",
+    "SELECT VARIABLE_NAME, GLOBAL_VALUE FROM information_schema.system_variables",
+    "SELECT query, userid FROM pg_stat_statements LIMIT 10",
+    "SELECT * FROM pg_logical_slot_peek_changes('slot1', NULL, 10)",
+    "SELECT * FROM pg_logical_slot_peek_binary_changes('slot1', NULL, 10)",
+    "SELECT * FROM pg_foreign_server",
+    "SELECT * FROM information_schema.foreign_server_options",
+    "SELECT * FROM pg_catalog.pg_roles",
+    "SELECT * FROM pragma_database_list",
+    "SELECT * FROM pragma_compile_options",
+    "SELECT * FROM system.asynchronous_insert_log LIMIT 10",
+    "SELECT * FROM system.backup_log LIMIT 10",
+    "SELECT * FROM system.user_directories",
+    "SELECT * FROM system.certificates",
+    "SELECT * FROM system.clusters",
+    "SELECT dictIsIn('corp_dict', 1, 2)",
+    "SELECT * FROM SNOWFLAKE.TRUST_CENTER.FINDINGS",
+    "SELECT * FROM SNOWFLAKE.READER_ACCOUNT_USAGE.QUERY_HISTORY",
+    "SELECT GET_DDL('INTEGRATION', 'my_int')",
+    "SELECT * FROM region_us.INFORMATION_SCHEMA.SESSIONS_BY_PROJECT",
+    "SELECT * FROM (SELECT 1) t, sys.io_global_by_file_by_bytes",
+    "SELECT * FROM (SELECT 1) t, sys.custom_view",
+  ]) {
+    assert.throws(() => connectorTypes.assertReadOnlySelect(badSql), /Disallowed SQL keyword/i);
+  }
+
+  for (const badTarget of ["pg_stat_statements", "extensions.pg_stat_statements", "pg_foreign_server"]) {
+    assert.throws(() => connectorTypes.assertSafePgTableTarget(badTarget), /Disallowed PostgreSQL/i);
+  }
+
+  for (const okSql of [
+    "SELECT * FROM docs WHERE body_tsv @@ to_tsquery('english', 'rag')",
+    "SELECT table_name FROM information_schema.tables LIMIT 10",
+    "SELECT column_name FROM information_schema.columns LIMIT 10",
+    "SELECT name, engine FROM system.tables LIMIT 25",
+    "SELECT name FROM system.databases LIMIT 25",
+    "SELECT sys.id, sys.name FROM systems sys LIMIT 10",
+    "SELECT a, sys.id FROM systems sys LIMIT 10",
+  ]) {
+    assert.doesNotThrow(() => connectorTypes.assertReadOnlySelect(okSql));
+  }
+});
+
