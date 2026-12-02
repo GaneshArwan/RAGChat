@@ -549,17 +549,18 @@ export async function safeFetchBounded(
   url: string,
   init?: RequestInit,
   timeoutMs: number = 15000,
-  maxNonStreamBytes: number = 10 * 1024 * 1024
+  maxNonStreamBytes: number = 10 * 1024 * 1024,
+  allowSse: boolean = false,
+  maxStreamBytes: number = 50 * 1024 * 1024
 ): Promise<Response> {
   const res = await safeFetch(url, init, timeoutMs);
   const contentType = (res.headers.get("content-type") || "").toLowerCase();
-  if (contentType.includes("text/event-stream")) {
-    return res;
-  }
+  const isAllowedSse = allowSse && contentType.includes("text/event-stream");
+  const maxBytes = isAllowedSse ? maxStreamBytes : maxNonStreamBytes;
   const cl = res.headers.get("content-length");
   if (cl) {
     const declared = Number(cl);
-    if (Number.isFinite(declared) && declared > maxNonStreamBytes) {
+    if (Number.isFinite(declared) && declared > maxBytes) {
       await res.body?.cancel().catch(() => {});
       throw new Error("Upstream response exceeds maximum allowed size");
     }
@@ -569,7 +570,7 @@ export async function safeFetchBounded(
   const limiter = new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
       total += chunk.byteLength;
-      if (total > maxNonStreamBytes) {
+      if (total > maxBytes) {
         controller.error(new Error("Upstream response exceeds maximum allowed size"));
         return;
       }

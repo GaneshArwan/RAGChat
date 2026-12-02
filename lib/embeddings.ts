@@ -82,7 +82,7 @@ export function getEmbeddings(config: AppConfig) {
         baseUrl,
         model: modelId || "mxbai-embed-large",
         maxRetries: 1,
-        fetch: (url: any, init: any) => safeFetchBounded(String(url), init, 30000, 10 * 1024 * 1024),
+        fetch: (url: any, init: any) => safeFetchBounded(String(url), init, 30000, 10 * 1024 * 1024, false),
       } as any);
     }
     default:

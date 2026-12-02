@@ -182,6 +182,9 @@ async function acquireDistributedRedisLocks(
     if (err instanceof DistributedLockTimeoutError) {
       throw err;
     }
+    if (process.env.NODE_ENV === "production" || acquired.length > 0) {
+      throw new DistributedLockTimeoutError("Distributed document lock unavailable; retry shortly");
+    }
     return null;
   }
 }
@@ -240,9 +243,17 @@ function normalizeStoreUrlForKey(rawUrl?: string): string {
   try {
     const parsed = new URL(trimmed);
     const proto = parsed.protocol.toLowerCase();
-    const base = proto === "http:" || proto === "https:"
-      ? parsed.origin.toLowerCase()
-      : `${proto}//${parsed.host.toLowerCase()}`;
+    let base: string;
+    if (proto === "http:" || proto === "https:") {
+      base = parsed.origin.toLowerCase();
+    } else if (proto === "postgres:" || proto === "postgresql:") {
+      const hostPort = parsed.port && parsed.port !== "5432"
+        ? `${parsed.hostname.toLowerCase()}:${parsed.port}`
+        : parsed.hostname.toLowerCase();
+      base = `postgres://${hostPort}`;
+    } else {
+      base = `${proto}//${parsed.host.toLowerCase()}`;
+    }
     return `${base}${parsed.pathname.replace(/\/+$/, "")}`;
   } catch {
     return trimmed.replace(/\/+$/, "").toLowerCase();

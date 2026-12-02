@@ -317,30 +317,35 @@ export function sortDocsDeterministically(docs: Document[]): Document[] {
 }
 
 function stripSpecialTokens(text: string): string {
-  let current = text;
-  for (let pass = 0; pass < 10; pass++) {
-    let out = "";
-    let pos = 0;
-    let changed = false;
-    while (pos < current.length) {
-      const start = current.indexOf("<|", pos);
-      if (start === -1) {
-        out += current.slice(pos);
-        break;
+  const buf: string[] = [];
+  const openIdx: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    buf.push(text[i]);
+    const len = buf.length;
+    if (len >= 2) {
+      if (buf[len - 2] === "<" && buf[len - 1] === "|") {
+        openIdx.push(len - 2);
+      } else if (
+        openIdx.length > 0 &&
+        buf[len - 2] === "|" &&
+        buf[len - 1] === ">" &&
+        len - 2 >= openIdx[openIdx.length - 1] + 2
+      ) {
+        buf.length = openIdx.pop()!;
       }
-      const end = current.indexOf("|>", start + 2);
-      if (end === -1) {
-        out += current.slice(pos);
-        break;
-      }
-      out += current.slice(pos, start);
-      pos = end + 2;
-      changed = true;
     }
-    current = out;
-    if (!changed) break;
   }
-  return current.replace(/<\||\|>/g, "").trim();
+  const clean: string[] = [];
+  for (let i = 0; i < buf.length; i++) {
+    const ch = buf[i];
+    const prev = clean.length > 0 ? clean[clean.length - 1] : "";
+    if ((prev === "<" && ch === "|") || (prev === "|" && ch === ">")) {
+      clean.pop();
+    } else {
+      clean.push(ch);
+    }
+  }
+  return clean.join("").trim();
 }
 
 export function formatNumberedContext(docs: Document[], format: "json" | "toon"): string {

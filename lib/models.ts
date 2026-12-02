@@ -31,7 +31,10 @@ export function getModelProvider(config: AppConfig) {
       return createOpenAI({
         apiKey: apiKey || "local",
         baseURL,
-        fetch: (url, init) => safeFetchBounded(String(url), init, 30000, 10 * 1024 * 1024),
+        fetch: (url, init) => {
+          const allowSse = typeof init?.body === "string" && /"stream"\s*:\s*true/.test(init.body);
+          return safeFetchBounded(String(url), init, 30000, 10 * 1024 * 1024, allowSse);
+        },
       }).chat(config.modelId);
     }
     default:

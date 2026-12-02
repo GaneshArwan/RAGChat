@@ -442,6 +442,7 @@ export class QdrantAdapter implements IVectorStoreAdapter {
     if (!createRes.ok && createRes.status !== 409) {
       throw new Error(`Failed to create Qdrant collection (${createRes.status})`);
     }
+    qdrantIndexedCollections.delete(`${this.url}::${this.collection}`);
     await this.ensurePayloadIndexes();
   }
 

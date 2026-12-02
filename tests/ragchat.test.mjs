@@ -2880,3 +2880,134 @@ test("51. Loop Sweep 35: fixed-point stripSpecialTokens, lone UTF-16 surrogate r
   assert.ok(docsRouteSrc.includes("checkFilenamesAccess"));
 });
 
+test("52. Loop Sweep 36: O(n) two-stack stripSpecialTokens, canonical pg storeKey, bounded SSE, Qdrant index cache invalidation, and prod fail-closed Redis locks", async () => {
+  const L = "<".repeat(11) + "<||>" + "|x|>".repeat(9) + "||";
+  const R = "||" + "<".repeat(9) + "<||>" + "|x|>".repeat(9) + ">>";
+  const nestedDoc = new Document({
+    pageContent: `${L}im_start${R} <<||im_start||>> ||>> <<||`,
+    metadata: { filename: "<<||a||>>.md", page: 1, section: `${L}sec${R}` },
+  });
+  const jsonCtx = ragPipeline.formatNumberedContext([nestedDoc], "json");
+  assert.equal(jsonCtx.includes("<|"), false);
+  assert.equal(jsonCtx.includes("|>"), false);
+
+  const keyA = jobs.computeStoreKey("pgvector", "rag_chunks", "postgresql://u:p@db.example.com/rag");
+  const keyB = jobs.computeStoreKey("pgvector", "rag_chunks", "postgres://u:p@db.example.com:5432/rag?sslmode=require");
+  assert.equal(keyA, keyB);
+
+  let collectionExists = true;
+  let indexPutCount = 0;
+  const mockSrv = http.createServer((req, res) => {
+    req.on("data", () => {});
+    req.on("end", () => {
+      if (req.url === "/sse-big") {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.end("data: " + "x".repeat(500) + "\n\n");
+        return;
+      }
+      if (req.url === "/api/embed") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ embeddings: [[0.1, 0.2, 0.3]] }));
+        return;
+      }
+      if (req.method === "GET" && req.url === "/collections/recreate-idx") {
+        if (collectionExists) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ result: { status: "green" } }));
+        } else {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ status: { error: "Not found" } }));
+        }
+        return;
+      }
+      if (req.method === "PUT" && req.url === "/collections/recreate-idx") {
+        collectionExists = true;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ result: true }));
+        return;
+      }
+      if (req.method === "PUT" && req.url === "/collections/recreate-idx/index") {
+        indexPutCount++;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ result: { operation_id: indexPutCount } }));
+        return;
+      }
+      if (req.method === "PUT" && req.url?.startsWith("/collections/recreate-idx/points")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ result: { status: "completed" } }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+  await new Promise((resolve) => mockSrv.listen(0, "127.0.0.1", resolve));
+  const port = mockSrv.address().port;
+  const prevAllow = process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS;
+  process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS = "true";
+  try {
+    const blockedRes = await connectorTypes.safeFetchBounded(
+      `http://127.0.0.1:${port}/sse-big`,
+      undefined,
+      5000,
+      100,
+      false,
+      1000
+    );
+    await assert.rejects(() => blockedRes.text(), /exceeds maximum allowed size/i);
+
+    const allowedRes = await connectorTypes.safeFetchBounded(
+      `http://127.0.0.1:${port}/sse-big`,
+      undefined,
+      5000,
+      100,
+      true,
+      1000
+    );
+    const sseBody = await allowedRes.text();
+    assert.ok(sseBody.includes("data: "));
+
+    const qAdapter = vectorStore.getVectorStoreAdapter({
+      provider: "custom",
+      modelId: "llama3",
+      baseUrl: `http://127.0.0.1:${port}`,
+      embeddingProvider: "custom",
+      embeddingBaseUrl: `http://127.0.0.1:${port}`,
+      vectorStoreProvider: "qdrant",
+      vectorStoreUrl: `http://127.0.0.1:${port}`,
+      vectorStoreIndex: "recreate-idx",
+      tenantId: "default",
+    });
+    const doc = [new Document({ pageContent: "hello", metadata: { filename: "a.md", tenantId: "default" } })];
+    await qAdapter.indexDocuments(doc);
+    assert.equal(indexPutCount, 3);
+    collectionExists = false;
+    await qAdapter.indexDocuments(doc);
+    assert.equal(indexPutCount, 6);
+  } finally {
+    if (prevAllow === undefined) delete process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS;
+    else process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS = prevAllow;
+    await connectorTypes.closeSafeDispatcher();
+    await new Promise((resolve) => mockSrv.close(resolve));
+  }
+
+  const prevEnv = process.env.NODE_ENV;
+  const prevRedis = process.env.REDIS_URL;
+  process.env.NODE_ENV = "production";
+  process.env.REDIS_URL = "redis://127.0.0.1:1";
+  try {
+    await assert.rejects(
+      () => jobs.withDocumentLocks("t1", "qdrant:rag-chat", ["a.md"], async () => "should-not-run"),
+      (err) => err?.name === "DistributedLockTimeoutError"
+    );
+  } finally {
+    if (prevEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevEnv;
+    if (prevRedis === undefined) delete process.env.REDIS_URL;
+    else process.env.REDIS_URL = prevRedis;
+  }
+
+  const sqlRouteSrc = fs.readFileSync("app/api/v1/sql-query/route.ts", "utf8");
+  assert.ok(sqlRouteSrc.includes("(?!(?:select|with)\\b)"));
+});
+

@@ -20,7 +20,7 @@ const SqlQuerySchema = z.object({
 });
 
 function extractCleanSql(rawText: string): string {
-  const fenced = rawText.match(/```(?:[a-zA-Z0-9_+-]+[ \t]*\r?\n|(?:sql|postgresql|postgres|mysql)\b[ \t]*)?([\s\S]*?)```/i);
+  const fenced = rawText.match(/```(?:(?!(?:select|with)\b)[a-zA-Z0-9_+-]+[ \t]*\r?\n|(?:sql|postgresql|postgres|mysql)\b[ \t]*)?([\s\S]*?)```/i);
   const candidate = (fenced ? fenced[1] : rawText).trim();
   // Strip trailing semicolon for subquery wrapping
   return candidate.replace(/;+\s*$/, "").trim();
