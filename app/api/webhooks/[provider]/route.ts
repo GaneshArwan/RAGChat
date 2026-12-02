@@ -369,8 +369,8 @@ export async function POST(
             skippedProtected.push(delFile);
             continue;
           }
-          await adapter.deleteByFilename(delFile, tenantId);
           clearContentHash(tenantId, delFile, storeKey);
+          await adapter.deleteByFilename(delFile, tenantId);
           deleteGraphByDoc(delFile, tenantId, storeKey);
           deletedFiles.push(delFile);
         }
@@ -408,7 +408,14 @@ export async function POST(
 
           if (allChunks.length > 0) {
             getEmbeddings(config);
-            await adapter.indexDocuments(allChunks);
+            try {
+              await adapter.indexDocuments(allChunks);
+            } catch (indexErr) {
+              for (const p of pendingHashes) {
+                clearContentHash(tenantId, p.filename, p.storeKey);
+              }
+              throw indexErr;
+            }
             const failedCleanup = await cleanupStaleVersions(tenantId, pendingHashes, adapter, ingestVersion);
             indexGraphFromDocs(allChunks, tenantId, storeKey);
             const cleanHashes = failedCleanup.size > 0
@@ -416,6 +423,9 @@ export async function POST(
               : pendingHashes;
             if (cleanHashes.length > 0) {
               commitContentHashes(tenantId, cleanHashes);
+            }
+            if (failedCleanup.size > 0) {
+              throw new Error(`Stale version cleanup failed for ${failedCleanup.size} document(s)`);
             }
           }
         }

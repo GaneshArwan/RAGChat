@@ -465,20 +465,43 @@ export class QdrantAdapter implements IVectorStoreAdapter {
       },
     }));
 
-    for (let i = 0; i < points.length; i += 100) {
-      const batch = points.slice(i, i + 100);
-      const res = await this.fetchQdrant(
-        `/collections/${this.encodedCollection}/points?wait=true`,
-        {
-          method: "PUT",
-          body: JSON.stringify({ points: batch }),
-        },
-        30000
-      );
-      await res.body?.cancel().catch(() => {});
-      if (!res.ok) {
-        throw new Error(`Qdrant upsert failed (${res.status})`);
+    const uploadedIds: string[] = [];
+    try {
+      for (let i = 0; i < points.length; i += 100) {
+        const batch = points.slice(i, i + 100);
+        const res = await this.fetchQdrant(
+          `/collections/${this.encodedCollection}/points?wait=true`,
+          {
+            method: "PUT",
+            body: JSON.stringify({ points: batch }),
+          },
+          30000
+        );
+        await res.body?.cancel().catch(() => {});
+        if (!res.ok) {
+          throw new Error(`Qdrant upsert failed (${res.status})`);
+        }
+        for (const p of batch) uploadedIds.push(p.id);
       }
+    } catch (err) {
+      if (uploadedIds.length > 0) {
+        for (let j = 0; j < uploadedIds.length; j += 100) {
+          try {
+            const rbRes = await this.fetchQdrant(
+              `/collections/${this.encodedCollection}/points/delete?wait=true`,
+              {
+                method: "POST",
+                body: JSON.stringify({ points: uploadedIds.slice(j, j + 100) }),
+              },
+              15000
+            );
+            await rbRes.body?.cancel().catch(() => {});
+          } catch {
+            // Best-effort rollback
+          }
+        }
+      }
+      throw err;
     }
   }
 
@@ -788,22 +811,47 @@ export class PineconeAdapter implements IVectorStoreAdapter {
       byTenant.set(tenantId, list);
     }
 
-    for (const [tenantId, upserts] of byTenant.entries()) {
-      for (let i = 0; i < upserts.length; i += 100) {
-        const batch = upserts.slice(i, i + 100);
-        const res = await this.fetchPinecone(
-          `/vectors/upsert`,
-          {
-            method: "POST",
-            body: JSON.stringify({ vectors: batch, namespace: tenantId }),
-          },
-          30000
-        );
-        await res.body?.cancel().catch(() => {});
-        if (!res.ok) {
-          throw new Error(`Pinecone upsert failed (${res.status})`);
+    const uploadedByTenant = new Map<string, string[]>();
+    try {
+      for (const [tenantId, upserts] of byTenant.entries()) {
+        for (let i = 0; i < upserts.length; i += 100) {
+          const batch = upserts.slice(i, i + 100);
+          const res = await this.fetchPinecone(
+            `/vectors/upsert`,
+            {
+              method: "POST",
+              body: JSON.stringify({ vectors: batch, namespace: tenantId }),
+            },
+            30000
+          );
+          await res.body?.cancel().catch(() => {});
+          if (!res.ok) {
+            throw new Error(`Pinecone upsert failed (${res.status})`);
+          }
+          const nsList = uploadedByTenant.get(tenantId) || [];
+          for (const v of batch) nsList.push(v.id);
+          uploadedByTenant.set(tenantId, nsList);
         }
       }
+    } catch (err) {
+      for (const [ns, ids] of uploadedByTenant.entries()) {
+        for (let j = 0; j < ids.length; j += 100) {
+          try {
+            const rbRes = await this.fetchPinecone(
+              `/vectors/delete`,
+              {
+                method: "POST",
+                body: JSON.stringify({ namespace: ns, ids: ids.slice(j, j + 100) }),
+              },
+              15000
+            );
+            await rbRes.body?.cancel().catch(() => {});
+          } catch {
+            // Best-effort rollback
+          }
+        }
+      }
+      throw err;
     }
   }
 

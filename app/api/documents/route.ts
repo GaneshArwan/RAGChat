@@ -251,8 +251,8 @@ export async function DELETE(req: Request) {
           }
         }
       }
-      await adapter.deleteByFilename(filename, tenantId);
       clearContentHash(tenantId, filename, storeKey);
+      await adapter.deleteByFilename(filename, tenantId);
       deleteGraphByDoc(filename, tenantId, storeKey);
       return null;
     });

@@ -3219,3 +3219,168 @@ test("56. Loop Sweep 40: Spark backtick direct-path SQL, no pretty-print JSON Do
   assert.ok(chatSrc.includes('CHAT_CLIENT_ERROR_RE.test(cleanMessage)'));
 });
 
+test("57. Loop Sweep 41: Qdrant/Pinecone partial batch rollback, masked job.error, stale cleanup 207/retry, pre-delete hash clear, and Postgres/Databricks SQL guards", async () => {
+  let qdrantUpserts = 0;
+  let pineconeUpserts = 0;
+  let qdrantUploadedBatch1Ids = [];
+  let pineconeUploadedBatch1Ids = [];
+  let qdrantRollbackIds = [];
+  let pineconeRollbackIds = [];
+
+  const mockSrv = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      if (req.url === "/api/embed") {
+        const parsed = JSON.parse(body);
+        const count = Array.isArray(parsed.input) ? parsed.input.length : 1;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ embeddings: Array.from({ length: count }, () => [0.1, 0.2, 0.3]) }));
+        return;
+      }
+      if (req.method === "GET" && req.url === "/collections/rb-col") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ result: { status: "green" } }));
+        return;
+      }
+      if (req.method === "PUT" && req.url === "/collections/rb-col/index") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ result: { operation_id: 1 } }));
+        return;
+      }
+      if (req.method === "PUT" && req.url?.startsWith("/collections/rb-col/points")) {
+        qdrantUpserts++;
+        if (qdrantUpserts === 1) {
+          qdrantUploadedBatch1Ids = JSON.parse(body).points.map((p) => p.id);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ result: { status: "completed" } }));
+        } else {
+          res.writeHead(502, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ status: { error: "Bad Gateway" } }));
+        }
+        return;
+      }
+      if (req.method === "POST" && req.url?.startsWith("/collections/rb-col/points/delete")) {
+        qdrantRollbackIds.push(...(JSON.parse(body).points || []));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ result: { status: "completed" } }));
+        return;
+      }
+      if (req.url === "/vectors/upsert") {
+        pineconeUpserts++;
+        if (pineconeUpserts === 1) {
+          pineconeUploadedBatch1Ids = JSON.parse(body).vectors.map((v) => v.id);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ upsertedCount: 100 }));
+        } else {
+          res.writeHead(502, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ message: "Bad Gateway" }));
+        }
+        return;
+      }
+      if (req.url === "/vectors/delete") {
+        pineconeRollbackIds.push(...(JSON.parse(body).ids || []));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({}));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+  await new Promise((resolve) => mockSrv.listen(0, "127.0.0.1", resolve));
+  const port = mockSrv.address().port;
+  const prevAllow = process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS;
+  process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS = "true";
+  try {
+    const docs150 = Array.from({ length: 150 }, (_, i) => new Document({
+      pageContent: `chunk ${i}`,
+      metadata: { filename: "big.pdf", tenantId: "default", allowedRoles: "*" },
+    }));
+    const qAdapter = vectorStore.getVectorStoreAdapter({
+      provider: "custom",
+      modelId: "llama3",
+      baseUrl: `http://127.0.0.1:${port}`,
+      embeddingProvider: "custom",
+      embeddingBaseUrl: `http://127.0.0.1:${port}`,
+      vectorStoreProvider: "qdrant",
+      vectorStoreUrl: `http://127.0.0.1:${port}`,
+      vectorStoreIndex: "rb-col",
+      tenantId: "default",
+    });
+    await assert.rejects(() => qAdapter.indexDocuments(docs150), /Qdrant upsert failed \(502\)/);
+    assert.equal(qdrantUploadedBatch1Ids.length, 100);
+    assert.deepEqual(qdrantRollbackIds, qdrantUploadedBatch1Ids);
+
+    const pAdapter = vectorStore.getVectorStoreAdapter({
+      provider: "custom",
+      modelId: "llama3",
+      baseUrl: `http://127.0.0.1:${port}`,
+      embeddingProvider: "custom",
+      embeddingBaseUrl: `http://127.0.0.1:${port}`,
+      vectorStoreProvider: "pinecone",
+      vectorStoreUrl: `http://127.0.0.1:${port}`,
+      vectorStoreApiKey: "pc-test-key",
+      tenantId: "default",
+    });
+    await assert.rejects(() => pAdapter.indexDocuments(docs150), /Pinecone upsert failed \(502\)/);
+    assert.equal(pineconeUploadedBatch1Ids.length, 100);
+    assert.deepEqual(pineconeRollbackIds, pineconeUploadedBatch1Ids);
+  } finally {
+    if (prevAllow === undefined) delete process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS;
+    else process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS = prevAllow;
+    await connectorTypes.closeSafeDispatcher();
+    await new Promise((resolve) => mockSrv.close(resolve));
+  }
+
+  const infraJob = jobs.enqueueIngestJob("t-mask", "test", async () => {
+    throw new Error("connect ECONNREFUSED 10.0.1.50:5432");
+  });
+  const clientJob = jobs.enqueueIngestJob("t-mask", "test", async () => {
+    throw new Error("Stale version cleanup failed for 1 document(s)");
+  });
+  for (let i = 0; i < 40; i++) {
+    if (infraJob.status === "failed" && clientJob.status === "failed") break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(infraJob.status, "failed");
+  assert.equal(infraJob.error, "Ingestion job failed");
+  assert.equal(clientJob.status, "failed");
+  assert.equal(clientJob.error, "Stale version cleanup failed for 1 document(s)");
+
+  for (const badSql of [
+    "SELECT name, setting FROM pg_settings",
+    "SELECT * FROM pg_show_all_settings()",
+    "SELECT * FROM pg_show_all_file_settings()",
+    "SELECT * FROM pg_stat_get_activity(NULL)",
+    "SELECT * FROM pg_authid",
+    "SELECT * FROM pg_shadow",
+    "SELECT * FROM read_kafka(bootstrapServers => '169.254.169.254:9092')",
+    "SELECT * FROM iceberg.`s3://bucket/path`",
+    "SELECT * FROM `hudi`.`s3://bucket/path`",
+  ]) {
+    assert.throws(() => connectorTypes.assertReadOnlySelect(badSql), /Disallowed SQL keyword/i);
+  }
+
+  for (const routeFile of [
+    "app/api/upload/route.ts",
+    "app/api/connectors/route.ts",
+    "app/api/v1/ingest/route.ts",
+  ]) {
+    const src = fs.readFileSync(routeFile, "utf8");
+    assert.ok(src.includes("clearContentHash(tenantId, p.filename, p.storeKey)"));
+    assert.ok(src.includes("status: 207"));
+    assert.ok(src.includes("staleCleanupFailed"));
+  }
+
+  for (const asyncRoute of ["app/api/jobs/route.ts", "app/api/webhooks/[provider]/route.ts"]) {
+    const src = fs.readFileSync(asyncRoute, "utf8");
+    assert.ok(src.includes("clearContentHash(tenantId, p.filename, p.storeKey)"));
+    assert.ok(src.includes("if (failedCleanup.size > 0)"));
+  }
+
+  const docsSrc = fs.readFileSync("app/api/documents/route.ts", "utf8");
+  const delSection = docsSrc.slice(docsSrc.indexOf("withDocumentLocks(tenantId, storeKey, [filename]"));
+  assert.ok(delSection.indexOf("clearContentHash(tenantId, filename, storeKey)") < delSection.indexOf("adapter.deleteByFilename(filename, tenantId)"));
+});
+

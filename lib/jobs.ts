@@ -336,12 +336,24 @@ export async function cleanupStaleVersions(
 ): Promise<Set<string>> {
   const failed = new Set<string>();
   for (const entry of entries) {
-    try {
-      await adapter.deleteByFilename(entry.filename, tenantId, ingestVersion);
-    } catch (err: any) {
+    let lastErr: any = null;
+    let cleaned = false;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await adapter.deleteByFilename(entry.filename, tenantId, ingestVersion);
+        cleaned = true;
+        break;
+      } catch (err: any) {
+        lastErr = err;
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      }
+    }
+    if (!cleaned) {
       failed.add(entry.filename);
       clearContentHash(tenantId, entry.filename, entry.storeKey);
-      console.warn("[Jobs] Stale version cleanup failed:", sanitizeLog(err?.message || "Unknown error"));
+      console.warn("[Jobs] Stale version cleanup failed:", sanitizeLog(lastErr?.message || "Unknown error"));
     }
   }
   return failed;
@@ -425,6 +437,8 @@ export function clearContentHash(tenantId: string, filename: string, storeKey?: 
   persistHashes();
 }
 
+const JOB_CLIENT_ERROR_RE = /required|invalid|must be|must use|must not|prohibited|disallowed|only read-only|unbalanced|blocked|unsupported|malformed|dedicated embedding|exceeds .* limit|currently locked|lock unavailable|stale version cleanup failed|no valid|returned 0 rows|empty response|no readable|no redis keys|queue capacity/i;
+
 export function enqueueIngestJob(
   tenantId: string,
   source: string,
@@ -490,8 +504,10 @@ export function enqueueIngestJob(
         return;
       } catch (err: any) {
         if (attempt === maxAttempts) {
+          const rawMsg = sanitizeLog(err?.message || "Ingestion job failed");
+          console.error(`[Jobs] Job ${id} failed:`, rawMsg);
           job.status = "failed";
-          job.error = sanitizeLog(err?.message || "Ingestion job failed");
+          job.error = JOB_CLIENT_ERROR_RE.test(rawMsg) ? rawMsg : "Ingestion job failed";
           job.updatedAt = new Date().toISOString();
           return;
         }

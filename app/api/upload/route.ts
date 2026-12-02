@@ -15,7 +15,7 @@ import { getEmbeddings } from "@/lib/embeddings";
 import { clampWriteRoles, getProtectedFilenames, normalizeRoles, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { getModelProvider } from "@/lib/models";
 import { resolveAuthContext } from "@/lib/auth";
-import { buildGroupDeltaContent, checkDeltaHash, cleanupStaleVersions, commitContentHashes, computeStoreKey, DistributedLockTimeoutError, withDocumentLocks } from "@/lib/jobs";
+import { buildGroupDeltaContent, checkDeltaHash, cleanupStaleVersions, clearContentHash, commitContentHashes, computeStoreKey, DistributedLockTimeoutError, withDocumentLocks } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp"]);
@@ -211,6 +211,7 @@ export async function POST(req: Request) {
     }
 
     const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
+    let staleCleanupFailed: string[] = [];
     const lockResult = await withDocumentLocks(tenantId, storeKey, Array.from(groupedUploads.keys()), async () => {
       const ingestVersion = crypto.randomUUID();
       const lockedProtected = await getProtectedFilenames(adapter, tenantId, auth.roles, Array.from(groupedUploads.keys()));
@@ -257,8 +258,16 @@ export async function POST(req: Request) {
 
       if (allDocs.length > 0) {
         getEmbeddings(config);
-        await adapter.indexDocuments(allDocs);
+        try {
+          await adapter.indexDocuments(allDocs);
+        } catch (indexErr) {
+          for (const p of pendingHashes) {
+            clearContentHash(tenantId, p.filename, p.storeKey);
+          }
+          throw indexErr;
+        }
         const failedCleanup = await cleanupStaleVersions(tenantId, pendingHashes, adapter, ingestVersion);
+        staleCleanupFailed = Array.from(failedCleanup);
         indexGraphFromDocs(allDocs, tenantId, storeKey);
         const cleanHashes = failedCleanup.size > 0
           ? pendingHashes.filter(p => !failedCleanup.has(p.filename))
@@ -283,9 +292,22 @@ export async function POST(req: Request) {
           unchanged: unchangedFiles.length,
           chunks: allDocs.length,
           redactions: totalRedactions,
+          ...(staleCleanupFailed.length > 0 ? { staleCleanupFailed: staleCleanupFailed.length } : {}),
         },
-        status: "success",
+        status: staleCleanupFailed.length > 0 ? "error" : "success",
       });
+    }
+
+    if (staleCleanupFailed.length > 0) {
+      return NextResponse.json({
+        message: "Indexed new versions, but failed to remove previous versions for some documents",
+        warning: "Stale version cleanup failed for one or more documents",
+        staleCleanupFailed,
+        indexedFiles,
+        skippedFiles,
+        unchangedFiles,
+        redactions: totalRedactions,
+      }, { status: 207 });
     }
 
     return NextResponse.json({

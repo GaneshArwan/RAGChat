@@ -12,7 +12,7 @@ import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { getEmbeddings } from "@/lib/embeddings";
 import { clampWriteRoles, getProtectedFilenames, hasDocumentAccess, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
-import { buildGroupDeltaContent, checkDeltaHash, cleanupStaleVersions, commitContentHashes, computeStoreKey, enqueueIngestJob, getJob, listJobs, withDocumentLocks } from "@/lib/jobs";
+import { buildGroupDeltaContent, checkDeltaHash, cleanupStaleVersions, clearContentHash, commitContentHashes, computeStoreKey, enqueueIngestJob, getJob, listJobs, withDocumentLocks } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const MAX_CHUNKS_PER_BATCH = 2000;
@@ -213,7 +213,14 @@ export async function POST(req: Request) {
 
           if (allChunks.length > 0) {
             getEmbeddings(config);
-            await adapter.indexDocuments(allChunks);
+            try {
+              await adapter.indexDocuments(allChunks);
+            } catch (indexErr) {
+              for (const p of pendingHashes) {
+                clearContentHash(tenantId, p.filename, p.storeKey);
+              }
+              throw indexErr;
+            }
             const failedCleanup = await cleanupStaleVersions(tenantId, pendingHashes, adapter, ingestVersion);
             indexGraphFromDocs(allChunks, tenantId, storeKey);
             const cleanHashes = failedCleanup.size > 0
@@ -221,6 +228,9 @@ export async function POST(req: Request) {
               : pendingHashes;
             if (cleanHashes.length > 0) {
               commitContentHashes(tenantId, cleanHashes);
+            }
+            if (failedCleanup.size > 0) {
+              throw new Error(`Stale version cleanup failed for ${failedCleanup.size} document(s)`);
             }
           }
         });

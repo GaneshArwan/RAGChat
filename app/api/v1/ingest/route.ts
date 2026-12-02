@@ -12,7 +12,7 @@ import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { getEmbeddings } from "@/lib/embeddings";
 import { checkBearerAuth, clampWriteRoles, getProtectedFilenames, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
-import { buildGroupDeltaContent, checkDeltaHash, cleanupStaleVersions, commitContentHashes, computeStoreKey, DistributedLockTimeoutError, withDocumentLocks } from "@/lib/jobs";
+import { buildGroupDeltaContent, checkDeltaHash, cleanupStaleVersions, clearContentHash, commitContentHashes, computeStoreKey, DistributedLockTimeoutError, withDocumentLocks } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const MAX_CHUNKS_PER_BATCH = 2000;
@@ -129,6 +129,7 @@ export async function POST(req: Request) {
     }
 
     const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
+    let staleCleanupFailed: string[] = [];
     const lockResult = await withDocumentLocks(tenantId, storeKey, Array.from(groupedItems.keys()), async () => {
       const ingestVersion = crypto.randomUUID();
       const lockedProtected = await getProtectedFilenames(
@@ -172,8 +173,16 @@ export async function POST(req: Request) {
 
       if (allChunks.length > 0) {
         getEmbeddings(config);
-        await adapter.indexDocuments(allChunks);
+        try {
+          await adapter.indexDocuments(allChunks);
+        } catch (indexErr) {
+          for (const p of pendingHashes) {
+            clearContentHash(tenantId, p.filename, p.storeKey);
+          }
+          throw indexErr;
+        }
         const failedCleanup = await cleanupStaleVersions(tenantId, pendingHashes, adapter, ingestVersion);
+        staleCleanupFailed = Array.from(failedCleanup);
         indexGraphFromDocs(allChunks, tenantId, storeKey);
         const cleanHashes = failedCleanup.size > 0
           ? pendingHashes.filter(p => !failedCleanup.has(p.filename))
@@ -193,9 +202,22 @@ export async function POST(req: Request) {
         roles,
         actorIp: ip,
         vectorStore: adapter.provider,
-        details: { endpoint: "/api/v1/ingest", files: indexedFiles.length, unchanged: unchangedFiles.length, chunks: allChunks.length, redactions: totalRedactions },
-        status: "success",
+        details: { endpoint: "/api/v1/ingest", files: indexedFiles.length, unchanged: unchangedFiles.length, chunks: allChunks.length, redactions: totalRedactions, ...(staleCleanupFailed.length > 0 ? { staleCleanupFailed: staleCleanupFailed.length } : {}) },
+        status: staleCleanupFailed.length > 0 ? "error" : "success",
       });
+    }
+
+    if (staleCleanupFailed.length > 0) {
+      return NextResponse.json({
+        message: "Enterprise ingest indexed new versions, but failed to remove previous versions for some documents",
+        warning: "Stale version cleanup failed for one or more documents",
+        staleCleanupFailed,
+        tenantId,
+        indexedFiles,
+        unchangedFiles,
+        chunkCount: allChunks.length,
+        redactions: totalRedactions,
+      }, { status: 207 });
     }
 
     return NextResponse.json({
