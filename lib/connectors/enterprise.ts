@@ -118,7 +118,7 @@ export async function fetchSnowflakeConnector(input: ConnectorPayload): Promise<
   const token = input.apiToken?.trim() || (canUseServerEnvCreds(input.baseUrl, envBase) ? process.env.SNOWFLAKE_TOKEN || "" : "");
   if (!baseUrl || !token) throw new Error("Snowflake Account URL and Bearer Token are required");
 
-  const sql = assertReadOnlySelect(input.sqlQuery || "", "SELECT CURRENT_VERSION() AS version");
+  const sql = assertReadOnlySelect(input.sqlQuery || "", "SELECT CURRENT_VERSION() AS version", { dialect: "snowflake" });
   const res = await safeFetch(`${baseUrl}/api/v2/statements`, {
     method: "POST",
     headers: {

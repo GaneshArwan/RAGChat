@@ -3745,3 +3745,49 @@ test("62. Loop Sweep 46: schema/namespace allowlists, MySQL @@ variables, pg_sta
   }
 });
 
+test("63. Loop Sweep 47: UI Map source grouping, dialect-aware MySQL @@/sys, _?pg_* prefix guard, and Snowflake stage funcs", async () => {
+  for (const badSql of [
+    "SELECT DISTINCTROW @@datadir",
+    "SELECT HIGH_PRIORITY @@datadir",
+    "SELECT BINARY @@datadir",
+    "SELECT SQL_NO_CACHE @@secure_file_priv",
+    "SELECT 1 XOR @@hostname",
+    "SELECT * FROM pg_db_role_setting",
+    "SELECT rolname, rolsuper, rolconfig FROM pg_roles",
+    "SELECT usename, usesuper, useconfig FROM pg_user",
+    "SELECT proname, prosrc FROM pg_proc",
+    "SELECT pg_get_functiondef(oid) FROM pg_proc",
+    "SELECT datname FROM pg_database",
+    "SELECT pg_export_snapshot()",
+    "SELECT * FROM (sys.session_ssl_status)",
+    "SELECT * FROM (sys.wait_classes_global_by_latency)",
+    "SELECT * FROM (SELECT 1) t JOIN (sys.session_ssl_status)",
+    "SELECT * FROM (SELECT 1) t, (sys.session_ssl_status)",
+    "SELECT GET_PRESIGNED_URL(@my_stage, 'export.csv', 604800)",
+    "SELECT BUILD_STAGE_FILE_URL(@my_stage, 'export.csv')",
+    "SELECT BUILD_SCOPED_FILE_URL(@my_stage, 'export.csv')",
+    "SELECT GET_STAGE_LOCATION(@my_stage)",
+    "SELECT $1 FROM @my_stage/export.csv",
+  ]) {
+    assert.throws(() => connectorTypes.assertReadOnlySelect(badSql), /Disallowed SQL keyword/i);
+  }
+
+  assert.throws(
+    () => connectorTypes.assertReadOnlySelect("SELECT x @@ y FROM t", undefined, { dialect: "mysql" }),
+    /Disallowed SQL keyword/i
+  );
+  assert.doesNotThrow(() =>
+    connectorTypes.assertReadOnlySelect("SELECT * FROM docs WHERE body_tsv @@ to_tsquery('english', 'rag')", undefined, { dialect: "postgres" })
+  );
+
+  const pageSrc = fs.readFileSync("app/page.tsx", "utf8");
+  assert.ok(pageSrc.includes("const grouped = new Map<string,"));
+  assert.equal(pageSrc.includes("sources.reduce("), false);
+
+  const mysqlConnSrc = fs.readFileSync("lib/connectors/sql-databases.ts", "utf8");
+  assert.ok(mysqlConnSrc.includes('{ dialect: "mysql" }'));
+  const sqlRouteSrc = fs.readFileSync("app/api/v1/sql-query/route.ts", "utf8");
+  assert.ok(sqlRouteSrc.includes('{ dialect: "mysql" }'));
+  assert.ok(sqlRouteSrc.includes('{ dialect: "postgres" }'));
+});
+

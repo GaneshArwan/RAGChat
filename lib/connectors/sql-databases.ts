@@ -19,7 +19,7 @@ export async function fetchMysqlConnector(input: ConnectorPayload): Promise<Conn
     const docs: ConnectorDocument[] = [];
 
     if (input.sqlQuery?.trim()) {
-      const safeSql = assertReadOnlySelect(input.sqlQuery);
+      const safeSql = assertReadOnlySelect(input.sqlQuery, undefined, { dialect: "mysql" });
       const [rows, fields] = await conn.query({
         sql: `SELECT * FROM (\n${safeSql}\n) AS _rag_sub LIMIT ?`,
         values: [maxRows],

@@ -21,7 +21,7 @@ export async function fetchPostgresConnector(input: ConnectorPayload): Promise<C
     const docs: ConnectorDocument[] = [];
 
     if (input.sqlQuery?.trim()) {
-      const safeSql = assertReadOnlySelect(input.sqlQuery);
+      const safeSql = assertReadOnlySelect(input.sqlQuery, undefined, { dialect: "postgres" });
       const res = await client.query(`SELECT * FROM (\n${safeSql}\n) AS _rag_sub LIMIT $1`, [maxRows]);
       const cols = res.fields.map(f => f.name);
       const rowsText = formatSqlRowsBounded(res.rows, cols);

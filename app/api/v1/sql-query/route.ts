@@ -131,7 +131,7 @@ async function introspectAndRunPostgres(
       .join("\n");
 
     const generatedSql = await buildSql(schemaSummary);
-    const safeSql = assertReadOnlySelect(generatedSql);
+    const safeSql = assertReadOnlySelect(generatedSql, undefined, { dialect: "postgres" });
     const res = await client.query(`SELECT * FROM (\n${safeSql}\n) AS _rag_sql LIMIT $1`, [maxRows]);
     await client.query("COMMIT");
 
@@ -188,7 +188,7 @@ async function introspectAndRunMysql(
       .join("\n");
 
     const generatedSql = await buildSql(schemaSummary);
-    const safeSql = assertReadOnlySelect(generatedSql);
+    const safeSql = assertReadOnlySelect(generatedSql, undefined, { dialect: "mysql" });
     const [rows] = await conn.query({
       sql: `SELECT * FROM (\n${safeSql}\n) AS _rag_sql LIMIT ?`,
       values: [maxRows],

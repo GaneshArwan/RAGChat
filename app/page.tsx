@@ -1328,15 +1328,20 @@ export default function RAGChatPage() {
                       {(() => {
                         const sources = getSources(m);
                         if (!sources) return null;
-                        const grouped = sources.reduce((acc: any, s: any, idx: number) => {
+                        const grouped = new Map<string, { filename: string; indices: number[]; snippets: any[] }>();
+                        sources.forEach((s: any, idx: number) => {
                           const num = s.id || idx + 1;
-                          if (!acc[s.filename]) acc[s.filename] = { filename: s.filename, indices: [], snippets: [] };
-                          acc[s.filename].indices.push(num);
-                          acc[s.filename].snippets.push({ page: s.page, section: s.section, content: s.content, index: num });
-                          return acc;
-                        }, {});
+                          const key = String(s.filename ?? "unknown");
+                          let entry = grouped.get(key);
+                          if (!entry) {
+                            entry = { filename: key, indices: [], snippets: [] };
+                            grouped.set(key, entry);
+                          }
+                          entry.indices.push(num);
+                          entry.snippets.push({ page: s.page, section: s.section, content: s.content, index: num });
+                        });
 
-                        return Object.values(grouped).map((group: any, gIdx: number) => {
+                        return Array.from(grouped.values()).map((group: any, gIdx: number) => {
                           const srcKey = `${m.id}-${gIdx}`;
                           const isExpanded = openSourceKey === srcKey;
                           return (
