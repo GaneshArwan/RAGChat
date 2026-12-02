@@ -353,7 +353,7 @@ export async function POST(req: Request) {
 
     const bounded = boundSqlRows(result.rows);
     const safeRows = config.enablePiiRedaction ? redactObjectPii(bounded.rows).value : bounded.rows;
-    const safeRowsText = JSON.stringify(safeRows, null, 2).slice(0, 12000);
+    const safeRowsText = JSON.stringify(safeRows).slice(0, 12000);
 
     const { text: answer } = await generateText({
       model,

@@ -53,6 +53,7 @@ export function formatChromaCollectionName(baseCollection: string, tenantId?: st
     /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,22}[a-zA-Z0-9]$/.test(rawBase) &&
     !rawBase.includes("..") &&
     !rawBase.includes("__") &&
+    !rawBase.includes("_h_") &&
     !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(rawBase)
   ) {
     base = rawBase;
@@ -64,7 +65,7 @@ export function formatChromaCollectionName(baseCollection: string, tenantId?: st
       .slice(0, 14)
       .replace(/[^a-zA-Z0-9]+$/, "") || "idx";
     const baseHash = crypto.createHash("sha256").update(rawBase, "utf8").digest("hex").slice(0, 8);
-    base = `${prefix}_${baseHash}`;
+    base = `${prefix}_h_${baseHash}`;
   }
   if (t === "default") return base;
   const hash = crypto.createHash("sha256").update(t).digest("hex").slice(0, 12);

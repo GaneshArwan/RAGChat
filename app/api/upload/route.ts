@@ -153,11 +153,13 @@ export async function POST(req: Request) {
           docs = [new Document({ pageContent: text, metadata: { source: file.name } })];
         } else if (extension === "json") {
           const raw = await file.text();
-          let formatted = raw;
-          try {
-            formatted = JSON.stringify(JSON.parse(raw), null, 2);
-          } catch {
-            // Fall back to raw text if malformed JSON
+          let formatted = raw.slice(0, MAX_EXTRACTED_CHARS_PER_FILE);
+          if (raw.length <= MAX_EXTRACTED_CHARS_PER_FILE) {
+            try {
+              formatted = JSON.stringify(JSON.parse(raw)).slice(0, MAX_EXTRACTED_CHARS_PER_FILE);
+            } catch {
+              // Fall back to bounded raw text if malformed JSON
+            }
           }
           docs = [new Document({ pageContent: formatted, metadata: { source: file.name } })];
         } else if (IMAGE_EXTENSIONS.has(extension)) {
@@ -192,9 +194,9 @@ export async function POST(req: Request) {
           continue;
         }
 
-        const combinedContent = docs.map(d => d.pageContent).join("\n").slice(0, MAX_EXTRACTED_CHARS_PER_FILE);
-        const boundedDocs = combinedContent.length < docs.map(d => d.pageContent).join("\n").length
-          ? [new Document({ pageContent: combinedContent, metadata: docs[0]?.metadata || { source: file.name } })]
+        const joinedContent = docs.map(d => d.pageContent).join("\n");
+        const boundedDocs = joinedContent.length > MAX_EXTRACTED_CHARS_PER_FILE
+          ? [new Document({ pageContent: joinedContent.slice(0, MAX_EXTRACTED_CHARS_PER_FILE), metadata: docs[0]?.metadata || { source: file.name } })]
           : docs;
         const existingGroup = groupedUploads.get(file.name);
         if (existingGroup) {

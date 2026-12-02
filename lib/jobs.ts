@@ -2,7 +2,7 @@ import crypto from "crypto";
 import fs from "node:fs";
 import path from "node:path";
 import Redis from "ioredis";
-import { IVectorStoreAdapter } from "./vector-store";
+import { formatChromaCollectionName, IVectorStoreAdapter } from "./vector-store";
 import { deleteGraphByDoc } from "./graph-rag";
 import { sanitizeLog } from "./validation";
 
@@ -267,7 +267,7 @@ export function computeStoreKey(
 ): string {
   const prov = provider || "default";
   if (prov === "chroma") {
-    const idx = storeIndex?.trim() || "rag-chat";
+    const idx = formatChromaCollectionName(storeIndex?.trim() || "rag-chat", "default");
     return `chroma:${idx}`;
   }
   if (prov === "qdrant") {

@@ -16,6 +16,8 @@ import {
   executeRetrievalPipeline,
 } from "@/lib/rag-pipeline";
 
+const CHAT_CLIENT_ERROR_RE = /required|invalid|must be|must use|must not|prohibited|disallowed|blocked|unsupported|malformed|dedicated embedding/i;
+
 const MessagePartSchema = z.looseObject({
   type: z.string().max(64),
   text: z.string().max(32_000).optional(),
@@ -336,7 +338,9 @@ export async function POST(req: Request) {
                 sendStart: false,
                 onError: (err) => {
                   streamErrored = true;
-                  return sanitizeLog((err as any)?.message || "Internal generation error");
+                  const cleanErr = sanitizeLog((err as any)?.message || "Internal generation error");
+                  console.error("[Chat] Model stream error:", cleanErr);
+                  return CHAT_CLIENT_ERROR_RE.test(cleanErr) ? cleanErr : "Internal generation error";
                 },
               }) as any
             );
@@ -344,9 +348,12 @@ export async function POST(req: Request) {
               if (!streamErrored) throw err;
             });
           } catch (innerError: any) {
-            const cleanMessage = sanitizeLog(innerError.message || "Internal generation error");
+            const cleanMessage = sanitizeLog(innerError?.message || "Internal generation error");
             console.error("[Chat] Stream execution error:", cleanMessage);
-            writer.write({ type: 'error', errorText: cleanMessage });
+            const publicMessage = CHAT_CLIENT_ERROR_RE.test(cleanMessage)
+              ? cleanMessage
+              : "Internal generation error";
+            writer.write({ type: 'error', errorText: publicMessage });
           }
         }
       })

@@ -3186,3 +3186,36 @@ test("55. Loop Sweep 39: bounded tabular SQL, ClickHouse/Databricks SQL guards, 
   assert.ok(uploadPost.includes('action: "auth_denied"'));
 });
 
+test("56. Loop Sweep 40: Spark backtick direct-path SQL, no pretty-print JSON DoS, /api/chat error masking, and disjoint Chroma collection + storeKey", async () => {
+  for (const badSql of [
+    "SELECT * FROM `text`.`dbfs:/FileStore/secrets.txt`",
+    "SELECT * FROM `parquet`.`s3://bucket/data`",
+    "SELECT * FROM `libsvm`.`/etc/passwd`",
+    "SELECT * FROM deltaLakeLocal('file:///tmp/delta')",
+  ]) {
+    assert.throws(() => connectorTypes.assertReadOnlySelect(badSql), /Disallowed SQL keyword/i);
+  }
+
+  const colA = vectorStore.formatChromaCollectionName("a", "acme");
+  const colHashLookalike = vectorStore.formatChromaCollectionName("a_h_ca978112", "acme");
+  const colLegacyLookalike = vectorStore.formatChromaCollectionName("a_ca978112", "acme");
+  assert.notEqual(colA, colHashLookalike);
+  assert.notEqual(colA, colLegacyLookalike);
+  assert.ok(colA.length <= 63 && colHashLookalike.length <= 63);
+  assert.equal(
+    jobs.computeStoreKey("chroma", "a"),
+    `chroma:${vectorStore.formatChromaCollectionName("a", "default")}`
+  );
+  assert.equal(jobs.computeStoreKey("chroma", "rag-chat"), "chroma:rag-chat");
+
+  const uploadSrc = fs.readFileSync("app/api/upload/route.ts", "utf8");
+  assert.equal(uploadSrc.includes("null, 2)"), false);
+
+  const sqlSrc = fs.readFileSync("app/api/v1/sql-query/route.ts", "utf8");
+  assert.equal(sqlSrc.includes("null, 2)"), false);
+
+  const chatSrc = fs.readFileSync("app/api/chat/route.ts", "utf8");
+  assert.ok(chatSrc.includes("CHAT_CLIENT_ERROR_RE"));
+  assert.ok(chatSrc.includes('CHAT_CLIENT_ERROR_RE.test(cleanMessage)'));
+});
+
