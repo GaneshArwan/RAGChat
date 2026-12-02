@@ -3011,3 +3011,78 @@ test("52. Loop Sweep 36: O(n) two-stack stripSpecialTokens, canonical pg storeKe
   assert.ok(sqlRouteSrc.includes("(?!(?:select|with)\\b)"));
 });
 
+test("53. Loop Sweep 37: Qdrant 404 delete idempotency and Pinecone delete truncation + legacy $exists:false filter", async () => {
+  let pineconeMode = "pod-404";
+  let capturedPodDeleteFilter = null;
+  let pageCount = 0;
+  const mockSrv = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      if (req.url?.includes("/points/delete")) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: { error: "Not found" } }));
+        return;
+      }
+      if (req.url?.startsWith("/vectors/list")) {
+        if (pineconeMode === "pod-404") {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ message: "Not supported" }));
+          return;
+        }
+        pageCount++;
+        const vectors = Array.from({ length: 100 }, (_, i) => ({ id: `v-${pageCount}-${i}` }));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ vectors, pagination: { next: `tok-${pageCount}` } }));
+        return;
+      }
+      if (req.url === "/vectors/delete") {
+        capturedPodDeleteFilter = JSON.parse(body).filter;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({}));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+  await new Promise((resolve) => mockSrv.listen(0, "127.0.0.1", resolve));
+  const port = mockSrv.address().port;
+  const prevAllow = process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS;
+  process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS = "true";
+  try {
+    const qAdapter = vectorStore.getVectorStoreAdapter({
+      vectorStoreProvider: "qdrant",
+      vectorStoreUrl: `http://127.0.0.1:${port}`,
+      vectorStoreIndex: "missing-col",
+      tenantId: "default",
+    });
+    await assert.doesNotReject(() => qAdapter.deleteByFilename("doc.md", "default"));
+
+    const pAdapter = vectorStore.getVectorStoreAdapter({
+      vectorStoreProvider: "pinecone",
+      vectorStoreUrl: `http://127.0.0.1:${port}`,
+      vectorStoreApiKey: "pc-test-key",
+      tenantId: "default",
+    });
+    await pAdapter.deleteByFilename("guide.md", "default", "v2");
+    assert.deepEqual(capturedPodDeleteFilter, {
+      $and: [
+        { filename: { $eq: "guide.md" } },
+        { $or: [{ ingestVersion: { $ne: "v2" } }, { ingestVersion: { $exists: false } }] },
+      ],
+    });
+
+    pineconeMode = "truncated";
+    await assert.rejects(
+      () => pAdapter.deleteByFilename("guide.md", "default"),
+      /exceeded pagination limit/i
+    );
+  } finally {
+    if (prevAllow === undefined) delete process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS;
+    else process.env.RAGCHAT_ALLOW_PRIVATE_HOSTS = prevAllow;
+    await connectorTypes.closeSafeDispatcher();
+    await new Promise((resolve) => mockSrv.close(resolve));
+  }
+});
+

@@ -691,6 +691,7 @@ export class QdrantAdapter implements IVectorStoreAdapter {
       15000
     );
     await res.body?.cancel().catch(() => {});
+    if (res.status === 404) return;
     if (!res.ok) {
       throw new Error(`Qdrant delete failed (${res.status})`);
     }
@@ -875,7 +876,7 @@ export class PineconeAdapter implements IVectorStoreAdapter {
       paginationToken = listData?.pagination?.next;
       if (!paginationToken || ids.length === 0) break;
     }
-    if (failOnTruncation && paginationToken) {
+    if (failOnTruncation && (paginationToken || allIds.length > maxVectors)) {
       throw new Error("Pinecone access verification exceeded pagination limit");
     }
     return allIds.slice(0, maxVectors);
@@ -992,12 +993,17 @@ export class PineconeAdapter implements IVectorStoreAdapter {
   async deleteByFilename(filename: string, tenantId: string, excludeVersion?: string): Promise<void> {
     let ids: string[];
     try {
-      ids = await this.listAllVectorIds(tenantId, 50000);
+      ids = await this.listAllVectorIds(tenantId, 50000, true);
     } catch (err: any) {
       if (err?.status === 400 || err?.status === 404) {
         // Fallback for Pod-based Pinecone indexes that do not support /vectors/list
         const filter = excludeVersion
-          ? { $and: [{ filename: { $eq: filename } }, { ingestVersion: { $ne: excludeVersion } }] }
+          ? {
+              $and: [
+                { filename: { $eq: filename } },
+                { $or: [{ ingestVersion: { $ne: excludeVersion } }, { ingestVersion: { $exists: false } }] },
+              ],
+            }
           : { filename: { $eq: filename } };
         const filterRes = await this.fetchPinecone(
           `/vectors/delete`,
