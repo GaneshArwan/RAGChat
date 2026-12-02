@@ -4,6 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { createRequire } from "node:module";
 import { Document } from "@langchain/core/documents";
 import { createUIMessageStream, createUIMessageStreamResponse, streamText, DefaultChatTransport } from "ai";
@@ -3370,20 +3371,20 @@ test("57. Loop Sweep 41: Qdrant/Pinecone partial batch rollback, masked job.erro
     "app/api/v1/ingest/route.ts",
   ]) {
     const src = fs.readFileSync(routeFile, "utf8");
-    assert.ok(src.includes("clearContentHash(tenantId, p.filename, p.storeKey)"));
+    assert.ok(src.includes("clearContentHashDistributed(tenantId, p.filename, p.storeKey)"));
     assert.ok(src.includes("status: 207"));
     assert.ok(src.includes("staleCleanupFailed"));
   }
 
   for (const asyncRoute of ["app/api/jobs/route.ts", "app/api/webhooks/[provider]/route.ts"]) {
     const src = fs.readFileSync(asyncRoute, "utf8");
-    assert.ok(src.includes("clearContentHash(tenantId, p.filename, p.storeKey)"));
+    assert.ok(src.includes("clearContentHashDistributed(tenantId, p.filename, p.storeKey)"));
     assert.ok(src.includes("if (failedCleanup.size > 0)"));
   }
 
   const docsSrc = fs.readFileSync("app/api/documents/route.ts", "utf8");
   const delSection = docsSrc.slice(docsSrc.indexOf("withDocumentLocks(tenantId, storeKey, [filename]"));
-  assert.ok(delSection.indexOf("clearContentHash(tenantId, filename, storeKey)") < delSection.indexOf("adapter.deleteByFilename(filename, tenantId)"));
+  assert.ok(delSection.indexOf("clearContentHashDistributed(tenantId, filename, storeKey)") < delSection.indexOf("adapter.deleteByFilename(filename, tenantId)"));
 });
 
 test("58. Loop Sweep 42: in-flight 5xx/network rollback (not 4xx), Postgres/MySQL/Spark FQCN SQL guards, and UI HTTP 207 handling", async () => {
@@ -3986,5 +3987,224 @@ test("67. Loop Sweep 51: block Databricks try_secret/list_files/ai_*, Snowflake 
       { dialect: "snowflake" }
     )
   );
+});
+
+test("68. Loop Sweep 52: ClickHouse/BigQuery escaped identifiers & functions, Snowflake VALIDATE, bounded parseCsv, DOCX ZIP bomb guard, PgVector implicit DB storeKey, Redis lock & distributed delta hash", async () => {
+  // 1. Escaped identifiers in ClickHouse & BigQuery
+  for (const chEscaped of [
+    "SELECT * FROM `u\\x72l`('http://169.254.169.254/latest/meta-data/')",
+    "SELECT * FROM `f\\x69le`('/etc/passwd', 'LineAsString')",
+    "SELECT * FROM `s\\x79stem`.`\\x71uery_log` LIMIT 5",
+    "SELECT * FROM \"s\\x79stem\".\"u\\x73ers\" LIMIT 5",
+  ]) {
+    assert.throws(
+      () => connectorTypes.assertReadOnlySelect(chEscaped, undefined, { dialect: "clickhouse" }),
+      /Escaped SQL identifiers/i
+    );
+  }
+  assert.throws(
+    () =>
+      connectorTypes.assertReadOnlySelect(
+        "SELECT * FROM `proj.region-us.INFORMATION_SCHEM\\u0041.JOBS_BY_PROJECT` LIMIT 5",
+        undefined,
+        { dialect: "bigquery" }
+      ),
+    /Escaped SQL identifiers/i
+  );
+  assert.doesNotThrow(() =>
+    connectorTypes.assertReadOnlySelect("SELECT 'a\\`b' AS s FROM docs LIMIT 5", undefined, {
+      dialect: "clickhouse",
+    })
+  );
+  assert.doesNotThrow(() =>
+    connectorTypes.assertReadOnlySelect('SELECT "a\\\\b" AS s FROM docs LIMIT 5', undefined, {
+      dialect: "mysql",
+    })
+  );
+
+  // 2. ClickHouse Paimon/Elasticsearch/Macro/MergeTreeSetting & Snowflake VALIDATE
+  for (const badChFn of [
+    "SELECT * FROM paimonLocal('/var/lib/clickhouse/user_files/secret')",
+    "SELECT * FROM paimonS3('https://bucket.s3.amazonaws.com/p', 'k', 's')",
+    "SELECT * FROM elasticsearch('http://169.254.169.254:9200', 'idx', 'u', 'p')",
+    "SELECT getMacro('cluster_secret')",
+    "SELECT getMergeTreeSetting('storage_policy')",
+  ]) {
+    assert.throws(
+      () => connectorTypes.assertReadOnlySelect(badChFn, undefined, { dialect: "clickhouse" }),
+      /Disallowed SQL keyword/i
+    );
+  }
+  for (const badSfFn of [
+    "SELECT * FROM TABLE(VALIDATE(orders, JOB_ID => '_last'))",
+    "SELECT * FROM TABLE(VALIDATE_PIPE_LOAD(PIPE_NAME => 'p', START_TIME => CURRENT_TIMESTAMP()))",
+  ]) {
+    assert.throws(
+      () => connectorTypes.assertReadOnlySelect(badSfFn, undefined, { dialect: "snowflake" }),
+      /Disallowed SQL keyword/i
+    );
+  }
+  assert.doesNotThrow(() =>
+    connectorTypes.assertReadOnlySelect("SELECT validate FROM orders LIMIT 5", undefined, {
+      dialect: "snowflake",
+    })
+  );
+
+  // 3. Streaming-bounded parseCsv on giant cells and wide rows
+  const hugeCsv = `${"a".repeat(2_000_000)}\n${"b".repeat(2_000_000)}`;
+  const hugeParsed = connectorTypes.parseCsv(hugeCsv);
+  assert.ok(hugeParsed.length <= 250_000);
+  assert.ok(hugeParsed.includes("..."));
+  const wideCsv = `${"x,".repeat(50_000)}end\n${"1,".repeat(50_000)}2`;
+  const wideParsed = connectorTypes.parseCsv(wideCsv);
+  assert.ok(wideParsed.length <= 250_000);
+  assert.equal(wideParsed.split("\n")[0].split(",").length, 100);
+
+  // 4. DOCX ZIP bomb guard (assertSafeDocxZip)
+  function buildSyntheticZip(entries) {
+    const localParts = [];
+    const cdParts = [];
+    let offset = 0;
+    for (const entry of entries) {
+      const nameBuf = Buffer.from(entry.name, "utf8");
+      const lfh = Buffer.alloc(30);
+      lfh.writeUInt32LE(0x04034b50, 0);
+      lfh.writeUInt16LE(20, 4);
+      lfh.writeUInt16LE(entry.method, 8);
+      lfh.writeUInt32LE(entry.compressed.length, 18);
+      lfh.writeUInt32LE(entry.declaredUncompressed ?? entry.uncompressedSize, 22);
+      lfh.writeUInt16LE(nameBuf.length, 26);
+      localParts.push(lfh, nameBuf, entry.compressed);
+
+      const cdh = Buffer.alloc(46);
+      cdh.writeUInt32LE(0x02014b50, 0);
+      cdh.writeUInt16LE(20, 4);
+      cdh.writeUInt16LE(20, 6);
+      cdh.writeUInt16LE(entry.method, 10);
+      cdh.writeUInt32LE(entry.compressed.length, 20);
+      cdh.writeUInt32LE(entry.declaredUncompressed ?? entry.uncompressedSize, 24);
+      cdh.writeUInt16LE(nameBuf.length, 28);
+      cdh.writeUInt32LE(offset, 42);
+      cdParts.push(cdh, nameBuf);
+
+      offset += 30 + nameBuf.length + entry.compressed.length;
+    }
+    const cdBuf = Buffer.concat(cdParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...localParts, cdBuf, eocd]);
+  }
+
+  const validRaw = Buffer.from("<w:document>hello</w:document>", "utf8");
+  const validZip = buildSyntheticZip([
+    {
+      name: "word/document.xml",
+      method: 8,
+      compressed: zlib.deflateRawSync(validRaw),
+      uncompressedSize: validRaw.length,
+    },
+  ]);
+  assert.doesNotThrow(() => validation.assertSafeDocxZip(validZip));
+
+  const bombPayload = Buffer.alloc(26 * 1024 * 1024, 65);
+  const bombDeflated = zlib.deflateRawSync(bombPayload);
+  const honestBombZip = buildSyntheticZip([
+    {
+      name: "word/document.xml",
+      method: 8,
+      compressed: bombDeflated,
+      uncompressedSize: bombPayload.length,
+    },
+  ]);
+  assert.throws(() => validation.assertSafeDocxZip(honestBombZip), /exceeds safety limit/i);
+
+  const spoofedBombZip = buildSyntheticZip([
+    {
+      name: "word/document.xml",
+      method: 8,
+      compressed: bombDeflated,
+      uncompressedSize: bombPayload.length,
+      declaredUncompressed: 10,
+    },
+  ]);
+  assert.throws(() => validation.assertSafeDocxZip(spoofedBombZip), /exceeds safety limit/i);
+
+  const manyEntries = Array.from({ length: 260 }, (_, idx) => ({
+    name: `entry_${idx}.xml`,
+    method: 0,
+    compressed: Buffer.from("x"),
+    uncompressedSize: 1,
+  }));
+  assert.throws(() => validation.assertSafeDocxZip(buildSyntheticZip(manyEntries)), /exceeds safety limits/i);
+
+  // 5. PgVector implicit default DB storeKey consistency
+  assert.notEqual(
+    jobs.computeStoreKey("pgvector", "rag_chunks", "postgres://alice:pw@db.example.com:5432"),
+    jobs.computeStoreKey("pgvector", "rag_chunks", "postgres://bob:pw@db.example.com:5432")
+  );
+  assert.equal(
+    jobs.computeStoreKey("pgvector", "rag_chunks", "postgres://alice:pw@db.example.com"),
+    jobs.computeStoreKey("pgvector", "rag_chunks", "postgres://alice:pw@db.example.com/alice")
+  );
+  const prevPgDb = process.env.PGDATABASE;
+  process.env.PGDATABASE = "analytics_db";
+  try {
+    assert.equal(
+      jobs.computeStoreKey("pgvector", "rag_chunks", "postgres://svc:pw@db.example.com:5432"),
+      jobs.computeStoreKey("pgvector", "rag_chunks", "postgres://other:pw@db.example.com:5432/analytics_db")
+    );
+  } finally {
+    if (prevPgDb === undefined) delete process.env.PGDATABASE;
+    else process.env.PGDATABASE = prevPgDb;
+  }
+
+  // 6. Out-of-band deletion forces changed:true via existsInStore:false, getFilenameAccessStatus, and prod invalid REDIS_URL fail-closed
+  const mockAdapter = {
+    provider: "qdrant",
+    listDocuments: async () => [],
+    checkFilenamesAccess: async (names) => ({
+      existing: new Set(names.filter((n) => n === "protected.pdf")),
+      protected: new Set(names.filter((n) => n === "protected.pdf")),
+    }),
+  };
+  const status = await security.getFilenameAccessStatus(mockAdapter, "t1", ["viewer"], [
+    "protected.pdf",
+    "missing.pdf",
+  ]);
+  assert.equal(status.existing?.has("protected.pdf"), true);
+  assert.equal(status.existing?.has("missing.pdf"), false);
+  assert.equal(status.protected.has("protected.pdf"), true);
+
+  const opts = { storeIndex: "rag-chat", storeUrl: "https://qdrant.example.com", allowedRoles: ["*"], enablePiiRedaction: false };
+  const storeKey = jobs.computeStoreKey("qdrant", opts.storeIndex, opts.storeUrl);
+  const firstDelta = jobs.checkDeltaHash("t1", "sync-doc.txt", "hello world", mockAdapter, opts);
+  jobs.commitContentHash("t1", "sync-doc.txt", firstDelta.hash, storeKey);
+  const cachedDelta = jobs.checkDeltaHash("t1", "sync-doc.txt", "hello world", mockAdapter, opts);
+  assert.equal(cachedDelta.changed, false);
+  const deletedInStoreDelta = await jobs.checkDeltaHashDistributed("t1", "sync-doc.txt", "hello world", mockAdapter, {
+    ...opts,
+    existsInStore: false,
+  });
+  assert.equal(deletedInStoreDelta.changed, true);
+
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevRedisUrl = process.env.REDIS_URL;
+  process.env.NODE_ENV = "production";
+  process.env.REDIS_URL = "http://invalid-protocol:6379";
+  try {
+    await assert.rejects(
+      () => jobs.withDocumentLocks("t1", "qdrant:rag-chat", ["a.md"], async () => "nope"),
+      (err) => err?.name === "DistributedLockTimeoutError"
+    );
+  } finally {
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+    if (prevRedisUrl === undefined) delete process.env.REDIS_URL;
+    else process.env.REDIS_URL = prevRedisUrl;
+  }
 });
 

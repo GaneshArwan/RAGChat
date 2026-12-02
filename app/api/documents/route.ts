@@ -6,7 +6,7 @@ import { sanitizeLog, isSafeFilename, getClientIp, readRequestJsonBounded, Paylo
 import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
 import { recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
-import { clearContentHash, computeStoreKey, DistributedLockTimeoutError, withDocumentLocks } from "@/lib/jobs";
+import { clearContentHashDistributed, computeStoreKey, DistributedLockTimeoutError, withDocumentLocks } from "@/lib/jobs";
 import { deleteGraphByDoc } from "@/lib/graph-rag";
 
 /**
@@ -251,7 +251,7 @@ export async function DELETE(req: Request) {
           }
         }
       }
-      clearContentHash(tenantId, filename, storeKey);
+      await clearContentHashDistributed(tenantId, filename, storeKey);
       await adapter.deleteByFilename(filename, tenantId);
       deleteGraphByDoc(filename, tenantId, storeKey);
       return null;

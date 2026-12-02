@@ -10,9 +10,9 @@ import { runConnector } from "@/lib/connectors/registry";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { getEmbeddings } from "@/lib/embeddings";
-import { clampWriteRoles, getProtectedFilenames, hasDocumentAccess, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
+import { clampWriteRoles, getFilenameAccessStatus, hasDocumentAccess, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
-import { buildGroupDeltaContent, checkDeltaHash, cleanupStaleVersions, clearContentHash, commitContentHashes, computeStoreKey, enqueueIngestJob, getJob, listJobs, withDocumentLocks } from "@/lib/jobs";
+import { buildGroupDeltaContent, checkDeltaHashDistributed, cleanupStaleVersions, clearContentHashDistributed, commitContentHashesDistributed, computeStoreKey, enqueueIngestJob, getJob, listJobs, withDocumentLocks } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const MAX_CHUNKS_PER_BATCH = 2000;
@@ -176,7 +176,7 @@ export async function POST(req: Request) {
         const storeKey = computeStoreKey(adapter.provider, config.vectorStoreIndex, config.vectorStoreUrl);
         await withDocumentLocks(tenantId, storeKey, Array.from(groupedItems.keys()), async () => {
           const ingestVersion = crypto.randomUUID();
-          const lockedProtected = await getProtectedFilenames(
+          const { existing: existingFiles, protected: lockedProtected } = await getFilenameAccessStatus(
             adapter,
             tenantId,
             auth.roles,
@@ -184,11 +184,12 @@ export async function POST(req: Request) {
           );
           for (const [filename, group] of groupedItems.entries()) {
             if (lockedProtected.has(filename)) continue;
-            const delta = checkDeltaHash(tenantId, filename, buildGroupDeltaContent(group.docs), adapter, {
+            const delta = await checkDeltaHashDistributed(tenantId, filename, buildGroupDeltaContent(group.docs), adapter, {
               storeIndex: config.vectorStoreIndex,
               storeUrl: config.vectorStoreUrl,
               allowedRoles: roles,
               enablePiiRedaction: !!config.enablePiiRedaction,
+              existsInStore: existingFiles ? existingFiles.has(filename) : undefined,
             });
             if (!delta.changed) {
               skippedUnchanged.push(filename);
@@ -217,7 +218,7 @@ export async function POST(req: Request) {
               await adapter.indexDocuments(allChunks);
             } catch (indexErr) {
               for (const p of pendingHashes) {
-                clearContentHash(tenantId, p.filename, p.storeKey);
+                await clearContentHashDistributed(tenantId, p.filename, p.storeKey);
               }
               throw indexErr;
             }
@@ -227,7 +228,7 @@ export async function POST(req: Request) {
               ? pendingHashes.filter(p => !failedCleanup.has(p.filename))
               : pendingHashes;
             if (cleanHashes.length > 0) {
-              commitContentHashes(tenantId, cleanHashes);
+              await commitContentHashesDistributed(tenantId, cleanHashes);
             }
             if (failedCleanup.size > 0) {
               throw new Error(`Stale version cleanup failed for ${failedCleanup.size} document(s)`);

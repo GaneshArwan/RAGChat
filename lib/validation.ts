@@ -1,3 +1,4 @@
+import zlib from "zlib";
 import { validateSafeUrl, isSafeHost } from "./config";
 
 export { validateSafeUrl, isSafeHost };
@@ -125,4 +126,101 @@ export function getClientIp(req: Request): string {
     }
   }
   return "anonymous";
+}
+
+export function assertSafeDocxZip(buf: Buffer): void {
+  const MAX_ZIP_ENTRIES = 256;
+  const MAX_ZIP_ENTRY_UNCOMPRESSED = 20 * 1024 * 1024;
+  const MAX_ZIP_TOTAL_UNCOMPRESSED = 25 * 1024 * 1024;
+  if (buf.length < 22) {
+    throw new Error("Invalid DOCX archive");
+  }
+  const minEocd = Math.max(0, buf.length - 65557);
+  let eocdOffset = -1;
+  for (let i = buf.length - 22; i >= minEocd; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      const commentLen = buf.readUInt16LE(i + 20);
+      if (i + 22 + commentLen === buf.length) {
+        eocdOffset = i;
+        break;
+      }
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new Error("Invalid DOCX archive");
+  }
+  if (eocdOffset >= 20 && buf.readUInt32LE(eocdOffset - 20) === 0x07064b50) {
+    throw new Error("Unsupported ZIP64 DOCX archive");
+  }
+  const entryCount = buf.readUInt16LE(eocdOffset + 10);
+  const cdSize = buf.readUInt32LE(eocdOffset + 12);
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+  if (entryCount === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    throw new Error("Unsupported ZIP64 DOCX archive");
+  }
+  if (entryCount === 0 || entryCount > MAX_ZIP_ENTRIES || cdOffset + cdSize > eocdOffset) {
+    throw new Error("DOCX archive exceeds safety limits");
+  }
+
+  let cursor = cdOffset;
+  let declaredTotal = 0;
+  let actualTotal = 0;
+  for (let idx = 0; idx < entryCount; idx++) {
+    if (cursor + 46 > cdOffset + cdSize || buf.readUInt32LE(cursor) !== 0x02014b50) {
+      throw new Error("Invalid DOCX central directory");
+    }
+    const compressionMethod = buf.readUInt16LE(cursor + 10);
+    const compressedSize = buf.readUInt32LE(cursor + 20);
+    const uncompressedSize = buf.readUInt32LE(cursor + 24);
+    const nameLen = buf.readUInt16LE(cursor + 28);
+    const extraLen = buf.readUInt16LE(cursor + 30);
+    const commentLen = buf.readUInt16LE(cursor + 32);
+    const localHeaderOffset = buf.readUInt32LE(cursor + 42);
+    cursor += 46 + nameLen + extraLen + commentLen;
+
+    if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localHeaderOffset === 0xffffffff) {
+      throw new Error("Unsupported ZIP64 DOCX archive");
+    }
+    if (uncompressedSize > MAX_ZIP_ENTRY_UNCOMPRESSED) {
+      throw new Error("DOCX decompressed content exceeds safety limit");
+    }
+    declaredTotal += uncompressedSize;
+    if (declaredTotal > MAX_ZIP_TOTAL_UNCOMPRESSED) {
+      throw new Error("DOCX decompressed content exceeds safety limit");
+    }
+    if (localHeaderOffset + 30 > buf.length || buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+      throw new Error("Invalid DOCX local file header");
+    }
+    const lfhMethod = buf.readUInt16LE(localHeaderOffset + 8);
+    if (lfhMethod !== compressionMethod) {
+      throw new Error("Inconsistent DOCX compression header");
+    }
+    const lfhNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+    const lfhExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + lfhNameLen + lfhExtraLen;
+    const dataEnd = dataStart + compressedSize;
+    if (dataEnd > buf.length) {
+      throw new Error("Truncated DOCX archive entry");
+    }
+    if (compressionMethod === 0) {
+      actualTotal += compressedSize;
+      if (actualTotal > MAX_ZIP_TOTAL_UNCOMPRESSED) {
+        throw new Error("DOCX decompressed content exceeds safety limit");
+      }
+    } else if (compressionMethod === 8) {
+      const remaining = MAX_ZIP_TOTAL_UNCOMPRESSED - actualTotal;
+      const maxOut = Math.min(MAX_ZIP_ENTRY_UNCOMPRESSED, remaining);
+      try {
+        const inflated = zlib.inflateRawSync(buf.subarray(dataStart, dataEnd), { maxOutputLength: maxOut });
+        actualTotal += inflated.length;
+      } catch (err: any) {
+        if (err?.code === "ERR_BUFFER_TOO_LARGE") {
+          throw new Error("DOCX decompressed content exceeds safety limit");
+        }
+        throw new Error("Corrupt DOCX archive");
+      }
+    } else {
+      throw new Error("Unsupported DOCX compression method");
+    }
+  }
 }

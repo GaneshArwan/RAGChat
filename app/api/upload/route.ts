@@ -8,14 +8,14 @@ import { DocxLoader } from "@langchain/community/document_loaders/fs/docx";
 import { ConfigSchema } from "@/lib/config";
 import { Document } from "@langchain/core/documents";
 import { rateLimit } from "@/lib/rate-limit";
-import { sanitizeLog, isSafeFilename, getClientIp, readFormDataBounded, PayloadTooLargeError } from "@/lib/validation";
+import { assertSafeDocxZip, sanitizeLog, isSafeFilename, getClientIp, readFormDataBounded, PayloadTooLargeError } from "@/lib/validation";
 import { parseCsv } from "@/lib/connectors/types";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { getEmbeddings } from "@/lib/embeddings";
-import { clampWriteRoles, getProtectedFilenames, normalizeRoles, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
+import { clampWriteRoles, getFilenameAccessStatus, getProtectedFilenames, normalizeRoles, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { getModelProvider } from "@/lib/models";
 import { resolveAuthContext } from "@/lib/auth";
-import { buildGroupDeltaContent, checkDeltaHash, cleanupStaleVersions, clearContentHash, commitContentHashes, computeStoreKey, DistributedLockTimeoutError, withDocumentLocks } from "@/lib/jobs";
+import { buildGroupDeltaContent, checkDeltaHashDistributed, cleanupStaleVersions, clearContentHashDistributed, commitContentHashesDistributed, computeStoreKey, DistributedLockTimeoutError, withDocumentLocks } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp"]);
@@ -146,7 +146,9 @@ export async function POST(req: Request) {
           const loader = new PDFLoader(file);
           docs = await loader.load();
         } else if (extension === "docx") {
-          const loader = new DocxLoader(file);
+          const docxBuf = Buffer.from(await file.arrayBuffer());
+          assertSafeDocxZip(docxBuf);
+          const loader = new DocxLoader(new Blob([new Uint8Array(docxBuf)]));
           docs = await loader.load();
         } else if (extension === "csv") {
           const text = parseCsv(await file.text());
@@ -214,17 +216,18 @@ export async function POST(req: Request) {
     let staleCleanupFailed: string[] = [];
     const lockResult = await withDocumentLocks(tenantId, storeKey, Array.from(groupedUploads.keys()), async () => {
       const ingestVersion = crypto.randomUUID();
-      const lockedProtected = await getProtectedFilenames(adapter, tenantId, auth.roles, Array.from(groupedUploads.keys()));
+      const { existing: existingFiles, protected: lockedProtected } = await getFilenameAccessStatus(adapter, tenantId, auth.roles, Array.from(groupedUploads.keys()));
       for (const [filename, group] of groupedUploads.entries()) {
         if (lockedProtected.has(filename)) {
           skippedFiles.push(filename);
           continue;
         }
-        const delta = checkDeltaHash(tenantId, filename, buildGroupDeltaContent(group.docs), adapter, {
+        const delta = await checkDeltaHashDistributed(tenantId, filename, buildGroupDeltaContent(group.docs), adapter, {
           storeIndex: config.vectorStoreIndex,
           storeUrl: config.vectorStoreUrl,
           allowedRoles,
           enablePiiRedaction: !!config.enablePiiRedaction,
+          existsInStore: existingFiles ? existingFiles.has(filename) : undefined,
         });
         if (!delta.changed) {
           unchangedFiles.push(filename);
@@ -262,7 +265,7 @@ export async function POST(req: Request) {
           await adapter.indexDocuments(allDocs);
         } catch (indexErr) {
           for (const p of pendingHashes) {
-            clearContentHash(tenantId, p.filename, p.storeKey);
+            await clearContentHashDistributed(tenantId, p.filename, p.storeKey);
           }
           throw indexErr;
         }
@@ -273,7 +276,7 @@ export async function POST(req: Request) {
           ? pendingHashes.filter(p => !failedCleanup.has(p.filename))
           : pendingHashes;
         if (cleanHashes.length > 0) {
-          commitContentHashes(tenantId, cleanHashes);
+          await commitContentHashesDistributed(tenantId, cleanHashes);
         }
       }
       return null;

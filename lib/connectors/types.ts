@@ -675,62 +675,100 @@ export function parseCsv(text: string): string {
   const clean = text.startsWith("\uFEFF") ? text.slice(1) : text;
   if (!clean.trim()) return "";
 
+  const MAX_CSV_COLS = 100;
+  const MAX_CSV_HEADER_CHARS = 128;
+  const MAX_CSV_CELL_CHARS = 2000;
+  const MAX_CSV_OUTPUT_CHARS = 250_000;
+  const RAW_CELL_CAP = MAX_CSV_CELL_CHARS + 1;
+
   const records: string[][] = [];
   let row: string[] = [];
+  let rowHasData = false;
   let cur = "";
+  let curTruncated = false;
+  let curHasNonSpace = false;
   let inQuotes = false;
 
-  const normalizeCell = (val: string) => val.replace(/\r?\n/g, " ").trim();
+  const flushCell = () => {
+    if (row.length < MAX_CSV_COLS) {
+      let cell = cur.trim();
+      if (curTruncated || cell.length > MAX_CSV_CELL_CHARS) {
+        cell = cell.slice(0, MAX_CSV_CELL_CHARS) + "...";
+      }
+      if (cell.length > 0) rowHasData = true;
+      row.push(cell);
+    }
+    cur = "";
+    curTruncated = false;
+    curHasNonSpace = false;
+  };
+
+  const appendChar = (ch: string) => {
+    if (row.length >= MAX_CSV_COLS) {
+      if (ch !== " " && ch !== "\t" && ch !== "\r" && ch !== "\n") {
+        rowHasData = true;
+      }
+      return;
+    }
+    if (!curHasNonSpace) {
+      if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") return;
+      curHasNonSpace = true;
+    }
+    if (curTruncated) return;
+    if (cur.length >= RAW_CELL_CAP) {
+      curTruncated = true;
+      return;
+    }
+    cur += ch;
+  };
 
   for (let i = 0; i < clean.length; i++) {
     const ch = clean[i];
     if (ch === "\"") {
       if (inQuotes && clean[i + 1] === "\"") {
-        cur += "\"";
+        appendChar("\"");
         i++;
       } else {
         inQuotes = !inQuotes;
       }
     } else if (ch === "," && !inQuotes) {
-      row.push(normalizeCell(cur));
-      cur = "";
+      flushCell();
     } else if ((ch === "\r" || ch === "\n") && !inQuotes) {
       if (ch === "\r" && clean[i + 1] === "\n") i++;
-      row.push(normalizeCell(cur));
-      if (row.some(cell => cell.length > 0)) {
+      flushCell();
+      if (rowHasData) {
         records.push(row);
         if (records.length >= 501) break;
       }
       row = [];
-      cur = "";
+      rowHasData = false;
+    } else if ((ch === "\r" || ch === "\n") && inQuotes) {
+      if (ch === "\r" && clean[i + 1] === "\n") i++;
+      appendChar(" ");
     } else {
-      cur += ch;
+      appendChar(ch);
     }
   }
 
-  if (records.length < 501 && (cur.length > 0 || row.length > 0)) {
-    row.push(normalizeCell(cur));
-    if (row.some(cell => cell.length > 0)) {
+  if (records.length < 501 && (cur.length > 0 || row.length > 0 || rowHasData)) {
+    flushCell();
+    if (rowHasData) {
       records.push(row);
     }
   }
 
   if (records.length === 0) return "";
-  const MAX_CSV_COLS = 100;
-  const MAX_CSV_HEADER_CHARS = 128;
-  const MAX_CSV_CELL_CHARS = 2000;
-  const MAX_CSV_OUTPUT_CHARS = 250_000;
-  const headers = records[0].slice(0, MAX_CSV_COLS).map((h) =>
-    h.length > MAX_CSV_HEADER_CHARS ? h.slice(0, MAX_CSV_HEADER_CHARS) + "..." : h
-  );
+  const headers = records[0].slice(0, MAX_CSV_COLS).map((h) => {
+    const base = h.endsWith("...") && h.length > MAX_CSV_CELL_CHARS ? h.slice(0, MAX_CSV_CELL_CHARS) : h;
+    return base.length > MAX_CSV_HEADER_CHARS ? base.slice(0, MAX_CSV_HEADER_CHARS) + "..." : base;
+  });
   const headerLine = `Columns: ${headers.join(", ")}`;
   let totalChars = headerLine.length;
   const rows: string[] = [];
   for (let idx = 1; idx < Math.min(records.length, 501); idx++) {
     const vals = records[idx];
     const pairs = headers.map((h, i) => {
-      const raw = String(vals[i] ?? "");
-      const bounded = raw.length > MAX_CSV_CELL_CHARS ? raw.slice(0, MAX_CSV_CELL_CHARS) + "..." : raw;
+      const bounded = String(vals[i] ?? "");
       return `${h || `col_${i + 1}`}: ${bounded}`;
     });
     const line = `Row ${idx}: ${pairs.join(" | ")}`;
@@ -811,7 +849,7 @@ export function deduplicateConnectorDocs(docs: ConnectorDocument[]): ConnectorDo
   });
 }
 
-const FORBIDDEN_SQL_WORDS = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|copy|execute|call|do|replace|rename|attach|detach|set|set_config|current_setting|load_file|load_extension|_?pg_[a-z0-9_]+|user_mapping_options|foreign_server_options|pragma_[a-z0-9_]+|(?:query|table|database|schema|cursor)_to_xml(?:[a-z0-9_]*)|xml(?:table|parse|forest|root|pi|comment|serialize)|xpath(?:_exists)?|dblink(?:_[a-z0-9_]+)?|lo_(?:import|export|get|put|from_bytea|unlink|open|creat|create|close|lseek(?:64)?|tell(?:64)?|truncate(?:64)?)|loread|lowrite|sleep|sleepEachRow|benchmark|system\$[a-z0-9_]+|external_query|remote_query|into)\b|\b(?:url|urlCluster|file|fileCluster|s3|s3cluster|remote|remoteSecure|mysql|postgresql|jdbc|odbc|hdfs|hdfsCluster|gcs|gcsCluster|azureBlobStorage|azureBlobStorageCluster|mongodb|redis|sqlite|iceberg(?:S3|Azure|HDFS|Local)?(?:Cluster)?|deltaLake(?:S3|Azure|Local)?(?:Cluster)?|hudi(?:Cluster)?|hive(?:Cluster)?|paimon(?:Cluster)?|cosn(?:Cluster)?|oss(?:Cluster)?|meilisearch|ytsaurus|arrowFlight(?:Cluster)?|cluster(?:AllReplicas)?|input|executable|executablePool|read_files|list_files|cloud_files|event_log|read_kafka|read_kinesis|read_pubsub|read_pulsar|read_statestore|read_state_metadata|http_request|(?:try_)?secret|list_secrets|ai_[a-z0-9_]+|parse_document|(?:try_)?to_file|fl_[a-z0-9_]+|external_object_transform|get_lock|release_lock|release_all_locks|reflect|try_reflect|java_method|dictionary|dictGet[a-z0-9_]*|dictHas|dictIsIn|getSetting(?:OrDefault)?|getServerSetting|getClientHTTPHeader|get_ddl|result_scan|get_presigned_url|build_stage_file_url|build_scoped_file_url|get_stage_location|get_absolute_path|get_relative_path|get_stage_file_url|directory|infer_schema|identifier|wait_for_executed_gtid_set|wait_until_sql_thread_after_gtids|master_pos_wait|source_pos_wait)\s*["`]?\s*\(|\btable\s*\(\s*(?:\(\s*)*['"$:]|\b(?:obj|ai|ml|cortex)["`]?\s*\.\s*["`]?[a-z0-9_]+\s*["`]?\s*\(|\b(?:mysql|performance_schema|pg_catalog|pg_toast(?:_temp[a-z0-9_]*)?|pg_temp[a-z0-9_]*|snowflake|account_usage|organization_usage|reader_account_usage|trust_center|data_sharing_usage)["`]?\s*\.\s*["`]?[a-z0-9_]+\b|\binformation_schema["`]?\s*\.\s*["`]?(?!(?:tables|columns|schemata|views|key_column_usage|table_constraints|referential_constraints|statistics|partitions)\b)[a-z0-9_]+\b|\b(?:from|(?:straight_)?join)\s+(?:\(\s*)*["`]?sys["`]?\s*\.\s*["`]?[a-z0-9_$]+\b|\b(?:from|join)\s+(?:\(\s*)*@[a-z0-9_~%"`]|\bsys["`]?\s*\.\s*["`]?[a-z0-9_$]+\s*["`]?\s*\(|\bsys["`]?\s*\.\s*["`]?(?:x\$)?(?:processlist|session[a-z0-9_]*|statement_analysis|statements_with_[a-z0-9_]+|user_summary[a-z0-9_]*|host_summary[a-z0-9_]*|sys_config|io_[a-z0-9_]+|latest_file_io|memory_[a-z0-9_]+|waits_[a-z0-9_]+|wait_classes_[a-z0-9_]+|innodb_[a-z0-9_]+|schema_[a-z0-9_]+|metrics|version|ps_[a-z0-9_]+)\b|\bsystem["`]?\s*\.\s*["`]?(?!(?:tables|columns|databases)\b)[a-z0-9_]+\b|@@\s*(?:global|session|local|persist(?:_only)?)\s*\.\s*["`]?[a-z0-9_$]+|(?:\b(?:select|distinct|distinctrow|high_priority|straight_join|sql_[a-z_]+|all|where|and|or|not|when|then|else|having|on|by|from|like|in|is|union|case|binary|xor|between|regexp|rlike|div|mod|interval|sounds|escape|collate)\b\s*|[,(=<>!+\-*/|&~^]\s*)@@\s*["`]?[a-z0-9_$]+(?!\s*\()|\b(?:text|json|csv|parquet|delta|orc|avro|xml|binaryFile|libsvm|iceberg|hudi)`?\s*\.\s*`|\.\s*`[^`]*(?:\/|:\\)|\$\{\s*(?:env|system|spark|sparkconf|hiveconf|hivevar|metaconf|define)\s*:/i;
+const FORBIDDEN_SQL_WORDS = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|copy|execute|call|do|replace|rename|attach|detach|set|set_config|current_setting|load_file|load_extension|_?pg_[a-z0-9_]+|user_mapping_options|foreign_server_options|pragma_[a-z0-9_]+|(?:query|table|database|schema|cursor)_to_xml(?:[a-z0-9_]*)|xml(?:table|parse|forest|root|pi|comment|serialize)|xpath(?:_exists)?|dblink(?:_[a-z0-9_]+)?|lo_(?:import|export|get|put|from_bytea|unlink|open|creat|create|close|lseek(?:64)?|tell(?:64)?|truncate(?:64)?)|loread|lowrite|sleep|sleepEachRow|benchmark|system\$[a-z0-9_]+|external_query|remote_query|into)\b|\b(?:url|urlCluster|file|fileCluster|s3|s3cluster|remote|remoteSecure|mysql|postgresql|jdbc|odbc|hdfs|hdfsCluster|gcs|gcsCluster|azureBlobStorage|azureBlobStorageCluster|mongodb|redis|sqlite|iceberg(?:S3|Azure|HDFS|Local)?(?:Cluster)?|deltaLake(?:S3|Azure|Local)?(?:Cluster)?|hudi(?:Cluster)?|hive(?:Cluster)?|paimon(?:S3|Azure|HDFS|Local)?(?:Cluster)?|cosn(?:Cluster)?|oss(?:Cluster)?|elasticsearch(?:Cluster)?|meilisearch|ytsaurus|arrowFlight(?:Cluster)?|cluster(?:AllReplicas)?|input|executable|executablePool|read_files|list_files|cloud_files|event_log|read_kafka|read_kinesis|read_pubsub|read_pulsar|read_statestore|read_state_metadata|http_request|(?:try_)?secret|list_secrets|ai_[a-z0-9_]+|parse_document|(?:try_)?to_file|fl_[a-z0-9_]+|external_object_transform|validate(?:_pipe_load)?|get_lock|release_lock|release_all_locks|reflect|try_reflect|java_method|dictionary|dictGet[a-z0-9_]*|dictHas|dictIsIn|getSetting(?:OrDefault)?|getServerSetting|getMacro|getMergeTreeSetting|getClientHTTPHeader|get_ddl|result_scan|get_presigned_url|build_stage_file_url|build_scoped_file_url|get_stage_location|get_absolute_path|get_relative_path|get_stage_file_url|directory|infer_schema|identifier|wait_for_executed_gtid_set|wait_until_sql_thread_after_gtids|master_pos_wait|source_pos_wait)\s*["`]?\s*\(|\btable\s*\(\s*(?:\(\s*)*['"$:]|\b(?:obj|ai|ml|cortex)["`]?\s*\.\s*["`]?[a-z0-9_]+\s*["`]?\s*\(|\b(?:mysql|performance_schema|pg_catalog|pg_toast(?:_temp[a-z0-9_]*)?|pg_temp[a-z0-9_]*|snowflake|account_usage|organization_usage|reader_account_usage|trust_center|data_sharing_usage)["`]?\s*\.\s*["`]?[a-z0-9_]+\b|\binformation_schema["`]?\s*\.\s*["`]?(?!(?:tables|columns|schemata|views|key_column_usage|table_constraints|referential_constraints|statistics|partitions)\b)[a-z0-9_]+\b|\b(?:from|(?:straight_)?join)\s+(?:\(\s*)*["`]?sys["`]?\s*\.\s*["`]?[a-z0-9_$]+\b|\b(?:from|join)\s+(?:\(\s*)*@[a-z0-9_~%"`]|\bsys["`]?\s*\.\s*["`]?[a-z0-9_$]+\s*["`]?\s*\(|\bsys["`]?\s*\.\s*["`]?(?:x\$)?(?:processlist|session[a-z0-9_]*|statement_analysis|statements_with_[a-z0-9_]+|user_summary[a-z0-9_]*|host_summary[a-z0-9_]*|sys_config|io_[a-z0-9_]+|latest_file_io|memory_[a-z0-9_]+|waits_[a-z0-9_]+|wait_classes_[a-z0-9_]+|innodb_[a-z0-9_]+|schema_[a-z0-9_]+|metrics|version|ps_[a-z0-9_]+)\b|\bsystem["`]?\s*\.\s*["`]?(?!(?:tables|columns|databases)\b)[a-z0-9_]+\b|@@\s*(?:global|session|local|persist(?:_only)?)\s*\.\s*["`]?[a-z0-9_$]+|(?:\b(?:select|distinct|distinctrow|high_priority|straight_join|sql_[a-z_]+|all|where|and|or|not|when|then|else|having|on|by|from|like|in|is|union|case|binary|xor|between|regexp|rlike|div|mod|interval|sounds|escape|collate)\b\s*|[,(=<>!+\-*/|&~^]\s*)@@\s*["`]?[a-z0-9_$]+(?!\s*\()|\b(?:text|json|csv|parquet|delta|orc|avro|xml|binaryFile|libsvm|iceberg|hudi)`?\s*\.\s*`|\.\s*`[^`]*(?:\/|:\\)|\$\{\s*(?:env|system|spark|sparkconf|hiveconf|hivevar|metaconf|define)\s*:/i;
 
 function hasBalancedParens(sql: string, escapeSingle: boolean, escapeDouble: boolean): boolean {
   let depth = 0;
@@ -881,6 +919,42 @@ function stripQuotedSqlSegments(sql: string, escapeSingle: boolean, escapeDouble
   return out;
 }
 
+function hasBackslashInQuotedIdentifier(
+  sql: string,
+  escapeSingle: boolean,
+  escapeDouble: boolean,
+  blockDoubleQuotes: boolean
+): boolean {
+  let quote: "'" | '"' | "`" | null = null;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (quote) {
+      if (ch === "\\" && (quote === "`" || (blockDoubleQuotes && quote === '"'))) {
+        return true;
+      }
+      if (
+        ch === "\\" &&
+        ((escapeSingle && quote === "'") || (escapeDouble && quote === '"'))
+      ) {
+        i++;
+        continue;
+      }
+      if (ch === quote) {
+        if (sql[i + 1] === quote) {
+          i++;
+          continue;
+        }
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+    }
+  }
+  return false;
+}
+
 export function assertReadOnlySelect(
   sql: string,
   fallback?: string,
@@ -906,6 +980,14 @@ export function assertReadOnlySelect(
   }
   if (/(?<![A-Za-z0-9_$])u&["']/i.test(raw)) {
     throw new Error("Unicode escape SQL strings and identifiers are prohibited in read-only queries");
+  }
+  const blockDoubleQuoteBackslash = options?.dialect === "clickhouse";
+  if (
+    hasBackslashInQuotedIdentifier(raw, false, false, blockDoubleQuoteBackslash) ||
+    hasBackslashInQuotedIdentifier(raw, true, false, blockDoubleQuoteBackslash) ||
+    hasBackslashInQuotedIdentifier(raw, true, true, blockDoubleQuoteBackslash)
+  ) {
+    throw new Error("Escaped SQL identifiers are prohibited in read-only queries");
   }
   if (!/^(select|with)\b/i.test(raw)) {
     throw new Error("Only read-only SELECT or WITH queries are permitted");

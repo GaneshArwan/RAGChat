@@ -9,8 +9,8 @@ import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
 import { getEmbeddings } from "@/lib/embeddings";
 import { indexGraphFromDocs, deleteGraphByDoc } from "@/lib/graph-rag";
-import { buildGroupDeltaContent, checkDeltaHash, cleanupStaleVersions, clearContentHash, commitContentHashes, computeStoreKey, enqueueIngestJob, withDocumentLocks } from "@/lib/jobs";
-import { getProtectedFilenames, recordAuditEvent } from "@/lib/security";
+import { buildGroupDeltaContent, checkDeltaHashDistributed, cleanupStaleVersions, clearContentHashDistributed, commitContentHashesDistributed, computeStoreKey, enqueueIngestJob, withDocumentLocks } from "@/lib/jobs";
+import { getFilenameAccessStatus, recordAuditEvent } from "@/lib/security";
 import { encodePathSegment, sanitizeConnectorSourceName } from "@/lib/connectors/types";
 
 const ALLOWED_PROVIDERS = new Set(["github", "jira", "slack", "generic"]);
@@ -363,13 +363,13 @@ export async function POST(
       const lockTargets = Array.from(new Set([...groupedWebhookDocs.keys(), ...docsToDelete]));
       await withDocumentLocks(tenantId, storeKey, lockTargets, async () => {
         const ingestVersion = crypto.randomUUID();
-        const lockedProtected = await getProtectedFilenames(adapter, tenantId, roles, lockTargets);
+        const { existing: existingFiles, protected: lockedProtected } = await getFilenameAccessStatus(adapter, tenantId, roles, lockTargets);
         for (const delFile of docsToDelete) {
           if (lockedProtected.has(delFile)) {
             skippedProtected.push(delFile);
             continue;
           }
-          clearContentHash(tenantId, delFile, storeKey);
+          await clearContentHashDistributed(tenantId, delFile, storeKey);
           await adapter.deleteByFilename(delFile, tenantId);
           deleteGraphByDoc(delFile, tenantId, storeKey);
           deletedFiles.push(delFile);
@@ -380,11 +380,12 @@ export async function POST(
               skippedProtected.push(filename);
               continue;
             }
-            const delta = checkDeltaHash(tenantId, filename, buildGroupDeltaContent(groupDocs), adapter, {
+            const delta = await checkDeltaHashDistributed(tenantId, filename, buildGroupDeltaContent(groupDocs), adapter, {
               storeIndex: config.vectorStoreIndex,
               storeUrl: config.vectorStoreUrl,
               allowedRoles: roles,
               enablePiiRedaction: !!config.enablePiiRedaction,
+              existsInStore: existingFiles ? existingFiles.has(filename) : undefined,
             });
             if (!delta.changed) {
               skippedUnchanged.push(filename);
@@ -412,7 +413,7 @@ export async function POST(
               await adapter.indexDocuments(allChunks);
             } catch (indexErr) {
               for (const p of pendingHashes) {
-                clearContentHash(tenantId, p.filename, p.storeKey);
+                await clearContentHashDistributed(tenantId, p.filename, p.storeKey);
               }
               throw indexErr;
             }
@@ -422,7 +423,7 @@ export async function POST(
               ? pendingHashes.filter(p => !failedCleanup.has(p.filename))
               : pendingHashes;
             if (cleanHashes.length > 0) {
-              commitContentHashes(tenantId, cleanHashes);
+              await commitContentHashesDistributed(tenantId, cleanHashes);
             }
             if (failedCleanup.size > 0) {
               throw new Error(`Stale version cleanup failed for ${failedCleanup.size} document(s)`);

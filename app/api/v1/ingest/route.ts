@@ -10,9 +10,9 @@ import { runConnector } from "@/lib/connectors/registry";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { getEmbeddings } from "@/lib/embeddings";
-import { checkBearerAuth, clampWriteRoles, getProtectedFilenames, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
+import { checkBearerAuth, clampWriteRoles, getFilenameAccessStatus, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
-import { buildGroupDeltaContent, checkDeltaHash, cleanupStaleVersions, clearContentHash, commitContentHashes, computeStoreKey, DistributedLockTimeoutError, withDocumentLocks } from "@/lib/jobs";
+import { buildGroupDeltaContent, checkDeltaHashDistributed, cleanupStaleVersions, clearContentHashDistributed, commitContentHashesDistributed, computeStoreKey, DistributedLockTimeoutError, withDocumentLocks } from "@/lib/jobs";
 import { indexGraphFromDocs } from "@/lib/graph-rag";
 
 const MAX_CHUNKS_PER_BATCH = 2000;
@@ -132,7 +132,7 @@ export async function POST(req: Request) {
     let staleCleanupFailed: string[] = [];
     const lockResult = await withDocumentLocks(tenantId, storeKey, Array.from(groupedItems.keys()), async () => {
       const ingestVersion = crypto.randomUUID();
-      const lockedProtected = await getProtectedFilenames(
+      const { existing: existingFiles, protected: lockedProtected } = await getFilenameAccessStatus(
         adapter,
         tenantId,
         auth.roles,
@@ -140,11 +140,12 @@ export async function POST(req: Request) {
       );
       for (const [filename, group] of groupedItems.entries()) {
         if (lockedProtected.has(filename)) continue;
-        const delta = checkDeltaHash(tenantId, filename, buildGroupDeltaContent(group.docs), adapter, {
+        const delta = await checkDeltaHashDistributed(tenantId, filename, buildGroupDeltaContent(group.docs), adapter, {
           storeIndex: config.vectorStoreIndex,
           storeUrl: config.vectorStoreUrl,
           allowedRoles: roles,
           enablePiiRedaction: !!config.enablePiiRedaction,
+          existsInStore: existingFiles ? existingFiles.has(filename) : undefined,
         });
         if (!delta.changed) {
           unchangedFiles.push(filename);
@@ -177,7 +178,7 @@ export async function POST(req: Request) {
           await adapter.indexDocuments(allChunks);
         } catch (indexErr) {
           for (const p of pendingHashes) {
-            clearContentHash(tenantId, p.filename, p.storeKey);
+            await clearContentHashDistributed(tenantId, p.filename, p.storeKey);
           }
           throw indexErr;
         }
@@ -188,7 +189,7 @@ export async function POST(req: Request) {
           ? pendingHashes.filter(p => !failedCleanup.has(p.filename))
           : pendingHashes;
         if (cleanHashes.length > 0) {
-          commitContentHashes(tenantId, cleanHashes);
+          await commitContentHashesDistributed(tenantId, cleanHashes);
         }
       }
       return null;

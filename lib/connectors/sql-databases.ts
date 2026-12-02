@@ -102,7 +102,11 @@ export async function fetchClickHouseConnector(input: ConnectorPayload): Promise
   const user = input.email?.trim() || (allowEnv ? process.env.CLICKHOUSE_USER || "default" : "default");
   if (!baseUrl) throw new Error("ClickHouse HTTP URL is required");
 
-  const sql = assertReadOnlySelect(input.sqlQuery || "", "SELECT name, engine FROM system.tables LIMIT 25");
+  const sql = assertReadOnlySelect(
+    input.sqlQuery || "",
+    "SELECT name, engine FROM system.tables LIMIT 25",
+    { dialect: "clickhouse" }
+  );
   const queryUrlObj = new URL(`${baseUrl}/`);
   queryUrlObj.searchParams.set("readonly", "1");
   queryUrlObj.searchParams.set("query", `${sql} FORMAT JSONEachRow`);

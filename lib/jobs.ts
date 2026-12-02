@@ -29,6 +29,7 @@ export interface DeltaCheckOptions {
   storeUrl?: string;
   allowedRoles?: string[];
   enablePiiRedaction?: boolean;
+  existsInStore?: boolean;
 }
 
 const MAX_JOBS = 200;
@@ -117,6 +118,42 @@ export class DistributedLockTimeoutError extends Error {
   }
 }
 
+const REDIS_LOCK_RELEASE_LUA =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+
+async function releaseKeysWithToken(
+  redisUrl: string,
+  client: Redis,
+  keysToRelease: string[],
+  token: string
+): Promise<void> {
+  if (keysToRelease.length === 0) return;
+  const failed: string[] = [];
+  for (let i = keysToRelease.length - 1; i >= 0; i--) {
+    const k = keysToRelease[i];
+    try {
+      await client.eval(REDIS_LOCK_RELEASE_LUA, 1, k, token);
+    } catch {
+      failed.push(k);
+    }
+  }
+  if (failed.length === 0) return;
+  const fallback = new Redis(redisUrl, {
+    maxRetriesPerRequest: 1,
+    connectTimeout: 2000,
+    commandTimeout: 3000,
+    retryStrategy: () => null,
+  });
+  fallback.on("error", () => {});
+  try {
+    for (const k of failed) {
+      await fallback.eval(REDIS_LOCK_RELEASE_LUA, 1, k, token).catch(() => {});
+    }
+  } finally {
+    fallback.disconnect();
+  }
+}
+
 async function acquireDistributedRedisLocks(
   keys: string[]
 ): Promise<(() => Promise<void>) | null> {
@@ -125,26 +162,47 @@ async function acquireDistributedRedisLocks(
   let parsed: URL;
   try {
     parsed = new URL(redisUrl);
-    if (!["redis:", "rediss:"].includes(parsed.protocol)) return null;
-  } catch {
+    if (!["redis:", "rediss:"].includes(parsed.protocol)) {
+      if (process.env.NODE_ENV === "production") {
+        throw new DistributedLockTimeoutError("Distributed document lock unavailable; retry shortly");
+      }
+      return null;
+    }
+  } catch (err) {
+    if (err instanceof DistributedLockTimeoutError) throw err;
+    if (process.env.NODE_ENV === "production") {
+      throw new DistributedLockTimeoutError("Distributed document lock unavailable; retry shortly");
+    }
     return null;
   }
+  let connected = false;
+  let released = false;
+  let inFlightKey: string | null = null;
   const client = new Redis(redisUrl, {
+    lazyConnect: true,
     maxRetriesPerRequest: 1,
     connectTimeout: 2000,
     commandTimeout: 3000,
-    retryStrategy: () => null,
+    retryStrategy: (times) => (released || !connected || times > 3 ? null : Math.min(times * 200, 1000)),
   });
   client.on("error", () => {});
   const token = crypto.randomUUID();
   const acquired: string[] = [];
   const deadline = Date.now() + 15000;
   try {
+    await client.connect();
+    connected = true;
     for (const key of keys) {
       const redisKey = `doclock:${key}`;
       let ok: string | null = null;
       while (Date.now() < deadline) {
-        ok = await client.set(redisKey, token, "PX", 60000, "NX");
+        inFlightKey = redisKey;
+        try {
+          ok = await client.set(redisKey, token, "PX", 60000, "NX");
+        } finally {
+          if (ok === "OK") inFlightKey = null;
+        }
+        inFlightKey = null;
         if (ok === "OK") break;
         await new Promise((r) => setTimeout(r, 100));
       }
@@ -156,6 +214,7 @@ async function acquireDistributedRedisLocks(
     const renewLua =
       "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end";
     const renewTimer = setInterval(() => {
+      if (released) return;
       for (const redisKey of acquired) {
         client.eval(renewLua, 1, redisKey, token, "60000").catch(() => {});
       }
@@ -163,26 +222,25 @@ async function acquireDistributedRedisLocks(
     if (typeof renewTimer.unref === "function") renewTimer.unref();
 
     return async () => {
-      const lua = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
       try {
         clearInterval(renewTimer);
-        for (let i = acquired.length - 1; i >= 0; i--) {
-          await client.eval(lua, 1, acquired[i], token).catch(() => {});
-        }
+        await releaseKeysWithToken(redisUrl, client, acquired, token);
       } finally {
+        released = true;
         client.disconnect();
       }
     };
   } catch (err) {
-    const lua = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
-    for (let i = acquired.length - 1; i >= 0; i--) {
-      await client.eval(lua, 1, acquired[i], token).catch(() => {});
+    const keysToClean = inFlightKey ? [...acquired, inFlightKey] : [...acquired];
+    if (keysToClean.length > 0) {
+      await releaseKeysWithToken(redisUrl, client, keysToClean, token).catch(() => {});
     }
+    released = true;
     client.disconnect();
     if (err instanceof DistributedLockTimeoutError) {
       throw err;
     }
-    if (process.env.NODE_ENV === "production" || acquired.length > 0) {
+    if (process.env.NODE_ENV === "production" || acquired.length > 0 || inFlightKey !== null) {
       throw new DistributedLockTimeoutError("Distributed document lock unavailable; retry shortly");
     }
     return null;
@@ -251,6 +309,13 @@ function normalizeStoreUrlForKey(rawUrl?: string): string {
         ? `${parsed.hostname.toLowerCase()}:${parsed.port}`
         : parsed.hostname.toLowerCase();
       base = `postgres://${hostPort}`;
+      const rawDb = parsed.pathname.replace(/^\/+|\/+$/g, "");
+      let decodedUser = "";
+      if (parsed.username) {
+        try { decodedUser = decodeURIComponent(parsed.username); } catch { decodedUser = parsed.username; }
+      }
+      const effectiveDb = rawDb || process.env.PGDATABASE?.trim() || decodedUser || process.env.PGUSER?.trim() || "";
+      return effectiveDb ? `${base}/${effectiveDb}` : base;
     } else {
       base = `${proto}//${parsed.host.toLowerCase()}`;
     }
@@ -320,12 +385,79 @@ export function checkDeltaHash(
   const normalizedRoles = [...(options?.allowedRoles || [])].sort();
   const hashInput = `${content}\0${JSON.stringify(normalizedRoles)}\0${options?.enablePiiRedaction ? "1" : "0"}`;
   const hash = computeContentHash(hashInput);
+  if (options?.existsInStore === false) {
+    return { changed: true, hash, storeKey, hadExisting: false };
+  }
   const existing = contentHashRegistry.get(key) ?? (!options ? contentHashRegistry.get(`${tenantId}::${filename}`) : undefined);
 
   if (existing === hash) {
     return { changed: false, hash, storeKey, hadExisting: true };
   }
   return { changed: true, hash, storeKey, hadExisting: existing !== undefined };
+}
+
+async function withHashRedisClient<T>(
+  fn: (client: Redis) => Promise<T>
+): Promise<{ configured: boolean; ok: boolean; value?: T }> {
+  const redisUrl = process.env.REDIS_URL?.trim();
+  if (!redisUrl) return { configured: false, ok: false };
+  try {
+    const parsed = new URL(redisUrl);
+    if (!["redis:", "rediss:"].includes(parsed.protocol)) {
+      return { configured: true, ok: false };
+    }
+  } catch {
+    return { configured: true, ok: false };
+  }
+  const client = new Redis(redisUrl, {
+    maxRetriesPerRequest: 1,
+    connectTimeout: 2000,
+    commandTimeout: 3000,
+    retryStrategy: () => null,
+  });
+  client.on("error", () => {});
+  try {
+    const value = await fn(client);
+    return { configured: true, ok: true, value };
+  } catch {
+    return { configured: true, ok: false };
+  } finally {
+    client.disconnect();
+  }
+}
+
+export async function checkDeltaHashDistributed(
+  tenantId: string,
+  filename: string,
+  content: string,
+  adapter: IVectorStoreAdapter,
+  options?: DeltaCheckOptions
+): Promise<{ changed: boolean; hash: string; storeKey: string; hadExisting: boolean }> {
+  const local = checkDeltaHash(tenantId, filename, content, adapter, options);
+  if (options?.existsInStore === false) {
+    return { changed: true, hash: local.hash, storeKey: local.storeKey, hadExisting: false };
+  }
+  const redisRes = await withHashRedisClient((client) =>
+    client.get(`dochash:${makeHashKey(tenantId, filename, local.storeKey)}`)
+  );
+  if (!redisRes.configured) return local;
+  if (!redisRes.ok) {
+    return { changed: true, hash: local.hash, storeKey: local.storeKey, hadExisting: false };
+  }
+  const key = makeHashKey(tenantId, filename, local.storeKey);
+  if (redisRes.value === local.hash) {
+    contentHashRegistry.set(key, local.hash);
+    return { changed: false, hash: local.hash, storeKey: local.storeKey, hadExisting: true };
+  }
+  if (redisRes.value === null) {
+    contentHashRegistry.delete(key);
+  }
+  return {
+    changed: true,
+    hash: local.hash,
+    storeKey: local.storeKey,
+    hadExisting: redisRes.value !== null && redisRes.value !== undefined,
+  };
 }
 
 export async function cleanupStaleVersions(
@@ -352,7 +484,7 @@ export async function cleanupStaleVersions(
     }
     if (!cleaned) {
       failed.add(entry.filename);
-      clearContentHash(tenantId, entry.filename, entry.storeKey);
+      await clearContentHashDistributed(tenantId, entry.filename, entry.storeKey);
       console.warn("[Jobs] Stale version cleanup failed:", sanitizeLog(lastErr?.message || "Unknown error"));
     }
   }
@@ -387,7 +519,7 @@ export async function checkDeltaAndPrepare(
   adapter: IVectorStoreAdapter,
   options?: DeltaCheckOptions
 ): Promise<{ changed: boolean; hash: string; storeKey: string }> {
-  const delta = checkDeltaHash(tenantId, filename, content, adapter, options);
+  const delta = await checkDeltaHashDistributed(tenantId, filename, content, adapter, options);
   if (!delta.changed) {
     return { changed: false, hash: delta.hash, storeKey: delta.storeKey };
   }
@@ -412,6 +544,33 @@ export function commitContentHashes(
     contentHashRegistry.delete(firstKey);
   }
   persistHashes();
+}
+
+export async function commitContentHashesDistributed(
+  tenantId: string,
+  entries: Array<{ filename: string; hash: string; storeKey?: string }>
+): Promise<void> {
+  commitContentHashes(tenantId, entries);
+  if (entries.length === 0) return;
+  await withHashRedisClient(async (client) => {
+    const pipeline = client.pipeline();
+    for (const entry of entries) {
+      pipeline.set(`dochash:${makeHashKey(tenantId, entry.filename, entry.storeKey)}`, entry.hash, "EX", 2592000);
+    }
+    await pipeline.exec();
+  });
+}
+
+export async function clearContentHashDistributed(
+  tenantId: string,
+  filename: string,
+  storeKey?: string
+): Promise<void> {
+  clearContentHash(tenantId, filename, storeKey);
+  if (!storeKey) return;
+  await withHashRedisClient((client) =>
+    client.del(`dochash:${makeHashKey(tenantId, filename, storeKey)}`)
+  );
 }
 
 export function commitContentHash(tenantId: string, filename: string, hash: string, storeKey?: string) {

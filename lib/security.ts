@@ -119,6 +119,53 @@ export function hasDocumentAccess(
   return allowedList.some(role => normalizedUserRoles.includes(role));
 }
 
+export async function getFilenameAccessStatus(
+  adapter: {
+    listDocuments: (tenantId: string, userRoles: string[]) => Promise<string[]>;
+    checkFilenamesAccess?: (
+      filenames: string[],
+      tenantId: string,
+      userRoles: string[]
+    ) => Promise<{ existing: Set<string>; protected: Set<string> }>;
+  },
+  tenantId: string,
+  userRoles: string[],
+  candidateFilenames: string[]
+): Promise<{ existing: Set<string> | null; protected: Set<string> }> {
+  if (candidateFilenames.length === 0) {
+    return { existing: new Set(), protected: new Set() };
+  }
+  const normalized = normalizeRoles(userRoles);
+  if (normalized.includes("admin")) {
+    try {
+      if (typeof adapter.checkFilenamesAccess === "function") {
+        const access = await adapter.checkFilenamesAccess(candidateFilenames, tenantId, ["admin"]);
+        return { existing: access.existing, protected: new Set() };
+      }
+      const allInTenant = await adapter.listDocuments(tenantId, ["admin"]);
+      const candidateSet = new Set(candidateFilenames);
+      return {
+        existing: new Set(allInTenant.filter((name) => candidateSet.has(name))),
+        protected: new Set(),
+      };
+    } catch {
+      return { existing: null, protected: new Set() };
+    }
+  }
+  if (typeof adapter.checkFilenamesAccess === "function") {
+    return await adapter.checkFilenamesAccess(candidateFilenames, tenantId, normalized);
+  }
+  const [allInTenant, accessible] = await Promise.all([
+    adapter.listDocuments(tenantId, ["admin"]),
+    adapter.listDocuments(tenantId, normalized),
+  ]);
+  const accessibleSet = new Set(accessible);
+  return {
+    existing: new Set(allInTenant),
+    protected: new Set(allInTenant.filter((name) => !accessibleSet.has(name))),
+  };
+}
+
 export async function getProtectedFilenames(
   adapter: {
     listDocuments: (tenantId: string, userRoles: string[]) => Promise<string[]>;
