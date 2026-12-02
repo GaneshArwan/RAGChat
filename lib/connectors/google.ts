@@ -87,7 +87,7 @@ export async function fetchGoogleSheetsConnector(input: ConnectorPayload): Promi
 export async function fetchBigQueryConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const token = input.apiToken?.trim() || process.env.BIGQUERY_ACCESS_TOKEN || "";
   const projectId = input.projectId?.trim() || process.env.GOOGLE_CLOUD_PROJECT || "";
-  const sql = assertReadOnlySelect(input.sqlQuery || "");
+  const sql = assertReadOnlySelect(input.sqlQuery || "", undefined, { dialect: "bigquery" });
   if (!token || !projectId) throw new Error("BigQuery OAuth Token, GCP Project ID, and SELECT SQL are required");
 
   const res = await safeFetch(

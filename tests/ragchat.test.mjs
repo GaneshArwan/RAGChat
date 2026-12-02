@@ -3931,3 +3931,60 @@ test("66. Loop Sweep 50: block IDENTIFIER(...), Snowflake dynamic TABLE(...), an
   );
 });
 
+test("67. Loop Sweep 51: block Databricks try_secret/list_files/ai_*, Snowflake TO_FILE/FL_*/CORTEX.*, and BigQuery OBJ.*/AI.*/ML.*/EXTERNAL_OBJECT_TRANSFORM", async () => {
+  for (const badDatabricksSql of [
+    "SELECT try_secret('my_scope', 'api_key')",
+    "SELECT path, ai_parse_document(file) FROM list_files('/Volumes/main/default/secrets/')",
+    "SELECT ai_query('external-endpoint', 'prompt')",
+    "SELECT * FROM cloud_files('/Volumes/main/default/secrets/', 'json')",
+  ]) {
+    assert.throws(
+      () => connectorTypes.assertReadOnlySelect(badDatabricksSql, undefined, { dialect: "databricks" }),
+      /Disallowed SQL keyword/i
+    );
+  }
+
+  for (const badSnowflakeSql of [
+    "SELECT AI_PARSE_DOCUMENT(TO_FILE('@docs_stage', 'secret.pdf'), {'mode': 'LAYOUT'})",
+    "SELECT AI_EXTRACT(file => TO_FILE('@docs_stage', 'secret.pdf'))",
+    "SELECT AI_TRANSCRIBE(TO_FILE('@audio_stage', 'meeting.mp3'))",
+    "SELECT FL_GET_STAGE(TO_FILE('@docs_stage', 'secret.pdf'))",
+    "SELECT CORTEX.COMPLETE('llama3', 'prompt')",
+  ]) {
+    assert.throws(
+      () => connectorTypes.assertReadOnlySelect(badSnowflakeSql, undefined, { dialect: "snowflake" }),
+      /Disallowed SQL keyword/i
+    );
+  }
+
+  for (const badBigQuerySql of [
+    "SELECT OBJ.GET_ACCESS_URL(OBJ.MAKE_REF('gs://bucket/secret.pdf', 'us.conn'), 'r')",
+    "SELECT OBJ.GET_READ_URL(OBJ.MAKE_REF('gs://bucket/secret.pdf', 'us.conn'))",
+    "SELECT * FROM UNNEST(OBJ.LIST('gs://bucket/secrets'))",
+    "SELECT OBJ.FETCH_METADATA(OBJ.MAKE_REF('gs://bucket/secret.pdf', 'us.conn'))",
+    "SELECT * FROM EXTERNAL_OBJECT_TRANSFORM(TABLE my_obj_table, ['SIGNED_URL'])",
+    "SELECT * FROM AI.GENERATE('prompt')",
+    "SELECT * FROM ML.PROCESS_DOCUMENT(MODEL my_model, TABLE my_objs)",
+  ]) {
+    assert.throws(
+      () => connectorTypes.assertReadOnlySelect(badBigQuerySql, undefined, { dialect: "bigquery" }),
+      /Disallowed SQL keyword/i
+    );
+  }
+
+  assert.doesNotThrow(() =>
+    connectorTypes.assertReadOnlySelect(
+      "SELECT obj.id, ai.score, ml.label FROM items obj JOIN scores ai ON obj.id = ai.id JOIN labels ml ON obj.id = ml.id LIMIT 10",
+      undefined,
+      { dialect: "bigquery" }
+    )
+  );
+  assert.doesNotThrow(() =>
+    connectorTypes.assertReadOnlySelect(
+      "SELECT to_file_flag, fl_status, ai_score FROM docs LIMIT 5",
+      undefined,
+      { dialect: "snowflake" }
+    )
+  );
+});
+
