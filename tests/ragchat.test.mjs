@@ -3791,3 +3791,44 @@ test("63. Loop Sweep 47: UI Map source grouping, dialect-aware MySQL @@/sys, _?p
   assert.ok(sqlRouteSrc.includes('{ dialect: "postgres" }'));
 });
 
+test("64. Loop Sweep 48: unquoted // comments, Snowflake @stage/DIRECTORY/INFER_SCHEMA, and MySQL STRAIGHT_JOIN/sys functions", async () => {
+  for (const commentSql of [
+    "SELECT * FROM SNOWFLAKE // c\n.ACCOUNT_USAGE // c\n.LOGIN_HISTORY",
+    "SELECT * FROM TABLE(INFORMATION_SCHEMA // c\n.QUERY_HISTORY())",
+    "SELECT GET_PRESIGNED_URL // c\n(@my_stage, 'secret.csv')",
+    "SELECT * FROM TABLE(RESULT_SCAN // c\n(LAST_QUERY_ID()))",
+    "SELECT GET_DDL // c\n('TABLE', 'secrets')",
+    "SELECT $1 FROM // c\n@my_stage/secrets.csv",
+  ]) {
+    assert.throws(() => connectorTypes.assertReadOnlySelect(commentSql, undefined, { dialect: "snowflake" }), /SQL comments are prohibited/i);
+  }
+
+  for (const badSql of [
+    "SELECT $1 FROM (SELECT 1) t, @my_stage/secrets.csv",
+    "SELECT $1 FROM my_table, @~/secrets.csv",
+    "SELECT $1 FROM my_table, (@my_stage/secrets.csv)",
+    "SELECT * FROM DIRECTORY(@my_stage)",
+    "SELECT * FROM TABLE(INFER_SCHEMA(LOCATION => '@my_stage', FILE_FORMAT => 'my_fmt'))",
+    "SELECT * FROM users STRAIGHT_JOIN sys.version",
+    "SELECT sys.sys_get_config('diagnostics.allow_i_s_tables')",
+    "SELECT sys.format_path('/var/lib/mysql/')",
+    "SELECT sys.custom_fn(1)",
+  ]) {
+    assert.throws(() => connectorTypes.assertReadOnlySelect(badSql), /Disallowed SQL keyword/i);
+  }
+
+  assert.throws(
+    () => connectorTypes.assertReadOnlySelect("SELECT $1 FROM @%my_table", undefined, { dialect: "snowflake" }),
+    /Disallowed SQL keyword/i
+  );
+
+  for (const okSql of [
+    "SELECT 'https://example.com/a' AS url, 'alice@corp.com' AS email FROM docs",
+    "SELECT 'O''Brien // ok' AS name FROM users",
+    "SELECT sys.id, sys.name FROM systems sys LIMIT 10",
+  ]) {
+    assert.doesNotThrow(() => connectorTypes.assertReadOnlySelect(okSql, undefined, { dialect: "snowflake" }));
+    assert.doesNotThrow(() => connectorTypes.assertReadOnlySelect(okSql, undefined, { dialect: "mysql" }));
+  }
+});
+
