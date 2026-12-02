@@ -3874,3 +3874,60 @@ test("65. Loop Sweep 49: 3-mode quote-stripping parity, trimmed MySQL system-DB 
   }
 });
 
+test("66. Loop Sweep 50: block IDENTIFIER(...), Snowflake dynamic TABLE(...), and Databricks/Spark ${...} substitutions", async () => {
+  for (const badSql of [
+    "SELECT IDENTIFIER('sec' || 'ret')('prod', 'api_key')",
+    "SELECT * FROM IDENTIFIER('system' || '.access.audit') LIMIT 5",
+    "SELECT '${sparkconf:spark.hadoop.fs.s3a.secret.key}'",
+    "SELECT '${metaconf:javax.jdo.option.ConnectionPassword}'",
+    "SELECT '${define:secret_var}'",
+  ]) {
+    assert.throws(() => connectorTypes.assertReadOnlySelect(badSql), /Disallowed SQL keyword/i);
+  }
+
+  for (const badSnowflakeSql of [
+    "SELECT * FROM IDENTIFIER('\\x73nowflake.\\x61ccount_usage.query_history')",
+    "SELECT * FROM IDENTIFIER('\\x40my_internal_stage')",
+    "SELECT * FROM TABLE('\\x73nowflake.account_usage.query_history')",
+    "SELECT * FROM TABLE($session_tbl)",
+  ]) {
+    assert.throws(
+      () => connectorTypes.assertReadOnlySelect(badSnowflakeSql, undefined, { dialect: "snowflake" }),
+      /Disallowed SQL keyword/i
+    );
+  }
+
+  assert.throws(
+    () =>
+      connectorTypes.assertReadOnlySelect(
+        "SELECT '${spark.hadoop.fs.s3a.secret.key}'",
+        undefined,
+        { dialect: "databricks" }
+      ),
+    /Disallowed SQL keyword/i
+  );
+
+  assert.doesNotThrow(() =>
+    connectorTypes.assertReadOnlySelect("SELECT identifier, name FROM items LIMIT 10", undefined, {
+      dialect: "databricks",
+    })
+  );
+  assert.doesNotThrow(() =>
+    connectorTypes.assertReadOnlySelect("SELECT identifier, name FROM items LIMIT 10", undefined, {
+      dialect: "snowflake",
+    })
+  );
+  assert.doesNotThrow(() =>
+    connectorTypes.assertReadOnlySelect(
+      "SELECT f.value FROM docs, TABLE(FLATTEN(input => docs.tags)) f LIMIT 10",
+      undefined,
+      { dialect: "snowflake" }
+    )
+  );
+  assert.doesNotThrow(() =>
+    connectorTypes.assertReadOnlySelect("SELECT '${literal_ok}' AS note FROM docs LIMIT 5", undefined, {
+      dialect: "postgres",
+    })
+  );
+});
+

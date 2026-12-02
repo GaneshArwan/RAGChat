@@ -140,7 +140,8 @@ export async function fetchDatabricksConnector(input: ConnectorPayload): Promise
 
   const sql = assertReadOnlySelect(
     input.sqlQuery || "",
-    "SELECT table_catalog, table_schema, table_name FROM information_schema.tables LIMIT 25"
+    "SELECT table_catalog, table_schema, table_name FROM information_schema.tables LIMIT 25",
+    { dialect: "databricks" }
   );
   const res = await safeFetch(`${baseUrl}/api/2.0/sql/statements`, {
     method: "POST",
