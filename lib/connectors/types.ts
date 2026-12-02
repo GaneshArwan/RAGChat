@@ -316,7 +316,7 @@ export async function buildMysqlClientConfig(
       throw new Error("Invalid MySQL database name");
     }
   }
-  if (dbName && ["mysql", "information_schema", "performance_schema", "sys"].includes(dbName.toLowerCase())) {
+  if (dbName && ["mysql", "information_schema", "performance_schema", "sys"].includes(dbName.trim().toLowerCase())) {
     throw new Error("Disallowed MySQL system database");
   }
   let host = parsed.hostname.replace(/^\[|\]$/g, "");
@@ -811,7 +811,7 @@ export function deduplicateConnectorDocs(docs: ConnectorDocument[]): ConnectorDo
   });
 }
 
-const FORBIDDEN_SQL_WORDS = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|copy|execute|call|do|replace|rename|attach|detach|set|set_config|current_setting|load_file|load_extension|_?pg_[a-z0-9_]+|user_mapping_options|foreign_server_options|pragma_[a-z0-9_]+|(?:query|table|database|schema|cursor)_to_xml(?:[a-z0-9_]*)|xml(?:table|parse|forest|root|pi|comment|serialize)|xpath(?:_exists)?|dblink(?:_[a-z0-9_]+)?|lo_(?:import|export|get|put|from_bytea|unlink|open|creat|create|close|lseek(?:64)?|tell(?:64)?|truncate(?:64)?)|loread|lowrite|sleep|sleepEachRow|benchmark|system\$[a-z0-9_]+|external_query|remote_query|into)\b|\b(?:url|urlCluster|file|fileCluster|s3|s3cluster|remote|remoteSecure|mysql|postgresql|jdbc|odbc|hdfs|hdfsCluster|gcs|gcsCluster|azureBlobStorage|azureBlobStorageCluster|mongodb|redis|sqlite|iceberg(?:S3|Azure|HDFS|Local)?(?:Cluster)?|deltaLake(?:S3|Azure|Local)?(?:Cluster)?|hudi(?:Cluster)?|hive(?:Cluster)?|paimon(?:Cluster)?|cosn(?:Cluster)?|oss(?:Cluster)?|meilisearch|ytsaurus|arrowFlight(?:Cluster)?|cluster(?:AllReplicas)?|input|executable|executablePool|read_files|read_kafka|read_kinesis|read_pubsub|read_pulsar|read_statestore|read_state_metadata|http_request|secret|list_secrets|get_lock|release_lock|release_all_locks|reflect|try_reflect|java_method|dictionary|dictGet[a-z0-9_]*|dictHas|dictIsIn|getSetting(?:OrDefault)?|getServerSetting|get_ddl|result_scan|get_presigned_url|build_stage_file_url|build_scoped_file_url|get_stage_location|get_absolute_path|get_relative_path|get_stage_file_url|directory|infer_schema|wait_for_executed_gtid_set|wait_until_sql_thread_after_gtids|master_pos_wait|source_pos_wait)\s*["`]?\s*\(|\b(?:mysql|performance_schema|pg_catalog|pg_toast(?:_temp[a-z0-9_]*)?|pg_temp[a-z0-9_]*|snowflake|account_usage|organization_usage|reader_account_usage|trust_center|data_sharing_usage)["`]?\s*\.\s*["`]?[a-z0-9_]+\b|\binformation_schema["`]?\s*\.\s*["`]?(?!(?:tables|columns|schemata|views|key_column_usage|table_constraints|referential_constraints|statistics|partitions)\b)[a-z0-9_]+\b|\b(?:from|(?:straight_)?join)\s+(?:\(\s*)*["`]?sys["`]?\s*\.\s*["`]?[a-z0-9_$]+\b|\b(?:from|join)\s+(?:\(\s*)*@[a-z0-9_~%"`]|\bsys["`]?\s*\.\s*["`]?[a-z0-9_$]+\s*["`]?\s*\(|\bsys["`]?\s*\.\s*["`]?(?:x\$)?(?:processlist|session[a-z0-9_]*|statement_analysis|statements_with_[a-z0-9_]+|user_summary[a-z0-9_]*|host_summary[a-z0-9_]*|sys_config|io_[a-z0-9_]+|latest_file_io|memory_[a-z0-9_]+|waits_[a-z0-9_]+|wait_classes_[a-z0-9_]+|innodb_[a-z0-9_]+|schema_[a-z0-9_]+|metrics|version|ps_[a-z0-9_]+)\b|\bsystem["`]?\s*\.\s*["`]?(?!(?:tables|columns|databases)\b)[a-z0-9_]+\b|@@\s*(?:global|session|local|persist(?:_only)?)\s*\.\s*["`]?[a-z0-9_$]+|(?:\b(?:select|distinct|distinctrow|high_priority|straight_join|sql_[a-z_]+|all|where|and|or|not|when|then|else|having|on|by|from|like|in|is|union|case|binary|xor|between|regexp|rlike|div|mod|interval|sounds|escape|collate)\b\s*|[,(=<>!+\-*/|&~^]\s*)@@\s*["`]?[a-z0-9_$]+(?!\s*\()|\b(?:text|json|csv|parquet|delta|orc|avro|xml|binaryFile|libsvm|iceberg|hudi)`?\s*\.\s*`|\.\s*`[^`]*(?:\/|:\\)/i;
+const FORBIDDEN_SQL_WORDS = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|copy|execute|call|do|replace|rename|attach|detach|set|set_config|current_setting|load_file|load_extension|_?pg_[a-z0-9_]+|user_mapping_options|foreign_server_options|pragma_[a-z0-9_]+|(?:query|table|database|schema|cursor)_to_xml(?:[a-z0-9_]*)|xml(?:table|parse|forest|root|pi|comment|serialize)|xpath(?:_exists)?|dblink(?:_[a-z0-9_]+)?|lo_(?:import|export|get|put|from_bytea|unlink|open|creat|create|close|lseek(?:64)?|tell(?:64)?|truncate(?:64)?)|loread|lowrite|sleep|sleepEachRow|benchmark|system\$[a-z0-9_]+|external_query|remote_query|into)\b|\b(?:url|urlCluster|file|fileCluster|s3|s3cluster|remote|remoteSecure|mysql|postgresql|jdbc|odbc|hdfs|hdfsCluster|gcs|gcsCluster|azureBlobStorage|azureBlobStorageCluster|mongodb|redis|sqlite|iceberg(?:S3|Azure|HDFS|Local)?(?:Cluster)?|deltaLake(?:S3|Azure|Local)?(?:Cluster)?|hudi(?:Cluster)?|hive(?:Cluster)?|paimon(?:Cluster)?|cosn(?:Cluster)?|oss(?:Cluster)?|meilisearch|ytsaurus|arrowFlight(?:Cluster)?|cluster(?:AllReplicas)?|input|executable|executablePool|read_files|read_kafka|read_kinesis|read_pubsub|read_pulsar|read_statestore|read_state_metadata|http_request|secret|list_secrets|get_lock|release_lock|release_all_locks|reflect|try_reflect|java_method|dictionary|dictGet[a-z0-9_]*|dictHas|dictIsIn|getSetting(?:OrDefault)?|getServerSetting|getClientHTTPHeader|get_ddl|result_scan|get_presigned_url|build_stage_file_url|build_scoped_file_url|get_stage_location|get_absolute_path|get_relative_path|get_stage_file_url|directory|infer_schema|wait_for_executed_gtid_set|wait_until_sql_thread_after_gtids|master_pos_wait|source_pos_wait)\s*["`]?\s*\(|\b(?:mysql|performance_schema|pg_catalog|pg_toast(?:_temp[a-z0-9_]*)?|pg_temp[a-z0-9_]*|snowflake|account_usage|organization_usage|reader_account_usage|trust_center|data_sharing_usage)["`]?\s*\.\s*["`]?[a-z0-9_]+\b|\binformation_schema["`]?\s*\.\s*["`]?(?!(?:tables|columns|schemata|views|key_column_usage|table_constraints|referential_constraints|statistics|partitions)\b)[a-z0-9_]+\b|\b(?:from|(?:straight_)?join)\s+(?:\(\s*)*["`]?sys["`]?\s*\.\s*["`]?[a-z0-9_$]+\b|\b(?:from|join)\s+(?:\(\s*)*@[a-z0-9_~%"`]|\bsys["`]?\s*\.\s*["`]?[a-z0-9_$]+\s*["`]?\s*\(|\bsys["`]?\s*\.\s*["`]?(?:x\$)?(?:processlist|session[a-z0-9_]*|statement_analysis|statements_with_[a-z0-9_]+|user_summary[a-z0-9_]*|host_summary[a-z0-9_]*|sys_config|io_[a-z0-9_]+|latest_file_io|memory_[a-z0-9_]+|waits_[a-z0-9_]+|wait_classes_[a-z0-9_]+|innodb_[a-z0-9_]+|schema_[a-z0-9_]+|metrics|version|ps_[a-z0-9_]+)\b|\bsystem["`]?\s*\.\s*["`]?(?!(?:tables|columns|databases)\b)[a-z0-9_]+\b|@@\s*(?:global|session|local|persist(?:_only)?)\s*\.\s*["`]?[a-z0-9_$]+|(?:\b(?:select|distinct|distinctrow|high_priority|straight_join|sql_[a-z_]+|all|where|and|or|not|when|then|else|having|on|by|from|like|in|is|union|case|binary|xor|between|regexp|rlike|div|mod|interval|sounds|escape|collate)\b\s*|[,(=<>!+\-*/|&~^]\s*)@@\s*["`]?[a-z0-9_$]+(?!\s*\()|\b(?:text|json|csv|parquet|delta|orc|avro|xml|binaryFile|libsvm|iceberg|hudi)`?\s*\.\s*`|\.\s*`[^`]*(?:\/|:\\)|\$\{\s*(?:env|system|spark|hiveconf|hivevar)\s*:/i;
 
 function hasBalancedParens(sql: string, escapeSingle: boolean, escapeDouble: boolean): boolean {
   let depth = 0;
@@ -848,13 +848,16 @@ function hasBalancedParens(sql: string, escapeSingle: boolean, escapeDouble: boo
   return depth === 0 && quote === null;
 }
 
-function stripQuotedSqlSegments(sql: string, backslashEscape: boolean): string {
+function stripQuotedSqlSegments(sql: string, escapeSingle: boolean, escapeDouble: boolean): string {
   let out = "";
   let quote: "'" | '"' | "`" | null = null;
   for (let i = 0; i < sql.length; i++) {
     const ch = sql[i];
     if (quote) {
-      if (backslashEscape && ch === "\\") {
+      if (
+        ch === "\\" &&
+        ((escapeSingle && quote === "'") || (escapeDouble && quote === '"'))
+      ) {
         i++;
         continue;
       }
@@ -889,9 +892,10 @@ export function assertReadOnlySelect(
   if (/--|\/\*|\*\/|#/.test(raw)) {
     throw new Error("SQL comments are prohibited in read-only queries");
   }
-  const unquotedStd = stripQuotedSqlSegments(raw, false);
-  const unquotedEsc = stripQuotedSqlSegments(raw, true);
-  if (unquotedStd.includes("//") || unquotedEsc.includes("//")) {
+  const unquotedFF = stripQuotedSqlSegments(raw, false, false);
+  const unquotedTF = stripQuotedSqlSegments(raw, true, false);
+  const unquotedTT = stripQuotedSqlSegments(raw, true, true);
+  if (unquotedFF.includes("//") || unquotedTF.includes("//") || unquotedTT.includes("//")) {
     throw new Error("SQL comments are prohibited in read-only queries");
   }
   if (/\$(?:[A-Za-z_\u0080-\u{10ffff}][A-Za-z0-9_\u0080-\u{10ffff}]*)?\$/u.test(raw)) {
@@ -909,7 +913,10 @@ export function assertReadOnlySelect(
   if (options?.dialect === "mysql" && raw.includes("@@")) {
     throw new Error("Disallowed SQL keyword detected in query");
   }
-  if (options?.dialect === "snowflake" && (unquotedStd.includes("@") || unquotedEsc.includes("@"))) {
+  if (
+    options?.dialect === "snowflake" &&
+    (unquotedFF.includes("@") || unquotedTF.includes("@") || unquotedTT.includes("@"))
+  ) {
     throw new Error("Disallowed SQL keyword detected in query");
   }
   if (FORBIDDEN_SQL_WORDS.test(raw)) {

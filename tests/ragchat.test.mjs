@@ -3832,3 +3832,45 @@ test("64. Loop Sweep 48: unquoted // comments, Snowflake @stage/DIRECTORY/INFER_
   }
 });
 
+test("65. Loop Sweep 49: 3-mode quote-stripping parity, trimmed MySQL system-DB block, Spark env substitution, and getClientHTTPHeader", async () => {
+  const desyncCommentSql = 'SELECT "a\\" AS x, \'\\\' \' , $1 FROM //\n @my_stage WHERE \'"\' = \'\\\' "\' AND \'\\\' \' = \'x\'';
+  assert.throws(
+    () => connectorTypes.assertReadOnlySelect(desyncCommentSql, undefined, { dialect: "snowflake" }),
+    /SQL comments are prohibited/i
+  );
+
+  const desyncStageSql = 'SELECT "a\\" AS x, \'\\\' \' , $1 FROM @my_stage WHERE \'"\' = \'\\\' "\' AND \'\\\' \' = \'x\'';
+  assert.throws(
+    () => connectorTypes.assertReadOnlySelect(desyncStageSql, undefined, { dialect: "snowflake" }),
+    /Disallowed SQL keyword/i
+  );
+
+  assert.doesNotThrow(() =>
+    connectorTypes.assertReadOnlySelect(
+      "SELECT 'https://example.com/path' AS url, 'user@example.com' AS email FROM docs LIMIT 5",
+      undefined,
+      { dialect: "snowflake" }
+    )
+  );
+
+  for (const sysUrl of [
+    "mysql://u:p@db.example.com/mysql%20",
+    "mysql://u:p@db.example.com/%20sys%20",
+    "mysql://u:p@db.example.com/performance_schema%09",
+  ]) {
+    await assert.rejects(
+      () => connectorTypes.buildMysqlClientConfig(sysUrl, false),
+      /Disallowed MySQL system database/i
+    );
+  }
+
+  for (const badSql of [
+    "SELECT '${env:DATABRICKS_TOKEN}' AS tok",
+    "SELECT '${system:user.home}' AS h",
+    "SELECT '${spark:spark.master}' AS m",
+    "SELECT getClientHTTPHeader('Authorization')",
+  ]) {
+    assert.throws(() => connectorTypes.assertReadOnlySelect(badSql), /Disallowed SQL keyword/i);
+  }
+});
+
