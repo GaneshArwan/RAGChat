@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useChat } from "@ai-sdk/react";
+import { parseApiErrorPayload, ToastInput, ToastItem, ToastType, ToastViewport } from "@/components/ToastViewport";
 import { 
   Upload, 
   Send, 
@@ -145,7 +146,7 @@ export default function RAGChatPage() {
   );
   const hasApiKey = !!(config.provider === "custom" || config.apiKey);
 
-  const [notification, setNotification] = useState<{message: string, type: 'error' | 'success' | 'info'} | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [showFieldErrors, setShowFieldErrors] = useState(false);
   const [dbStatus, setDbStatus] = useState<'online' | 'offline' | 'checking'>('checking');
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
@@ -154,6 +155,82 @@ export default function RAGChatPage() {
   const [tenantInput, setTenantInput] = useState("default");
   const [rolesInput, setRolesInput] = useState("member");
   const hasUserSelectedVectorStore = useRef(false);
+  const lastOfflineToastRef = useRef<boolean>(false);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const pushToast = useCallback((input: ToastInput) => {
+    const now = Date.now();
+    const timestamp = new Date(now).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+    const id = `${now}-${Math.random().toString(36).slice(2, 8)}`;
+    setToasts((prev) => {
+      const dup = prev.find(
+        (t) => t.title === input.title && t.message === input.message && now - t.createdAt < 3000
+      );
+      if (dup) return prev;
+      return [...prev, { ...input, id, timestamp, createdAt: now }].slice(-4);
+    });
+  }, []);
+
+  const notifyModal = useCallback(
+    (input: string | ToastInput, type: ToastType = "info") => {
+      if (typeof input === "string") {
+        pushToast({
+          type,
+          title: type === "error" ? "Error" : type === "warning" ? "Warning" : type === "success" ? "Success" : "Notice",
+          message: input,
+        });
+      } else {
+        pushToast(input);
+      }
+    },
+    [pushToast]
+  );
+
+  const getMissingConfigFields = (): string[] => {
+    const missing: string[] = [];
+    if (!config.provider) missing.push("LLM Provider");
+    if (!config.modelId) missing.push("LLM Model ID");
+    if (config.provider === "custom") {
+      if (!config.baseUrl) missing.push("Custom LLM Base URL");
+    } else if (!config.apiKey) {
+      missing.push("LLM API Key");
+    }
+    if (!config.embeddingProvider) missing.push("Embedding Provider");
+    if (!config.embeddingModelId) missing.push("Embedding Model ID");
+    if (config.embeddingProvider === "custom") {
+      if (!config.embeddingBaseUrl) missing.push("Custom Embedding Base URL");
+    } else if (config.embeddingKeySource === "main") {
+      if (config.provider !== config.embeddingProvider) {
+        missing.push("Separate Embedding Key (main provider differs from embedding provider)");
+      } else if (!config.apiKey) {
+        missing.push("Main API Key (used for embeddings)");
+      }
+    } else if (!config.embeddingApiKey) {
+      missing.push("Embedding API Key");
+    }
+    if (config.useReranking && config.rerankProvider !== "default") {
+      if (!config.rerankModelId) missing.push("Rerank Model ID");
+      if (config.rerankProvider === "custom" && !config.rerankBaseUrl) missing.push("Custom Rerank Base URL");
+      if (config.rerankProvider !== "custom" && !config.rerankApiKey) missing.push("Rerank API Key");
+    }
+    if (config.useRedis) {
+      if (config.redisProvider === "standard") {
+        if (!config.redisHost) missing.push("Redis Host");
+      } else {
+        if (!config.redisUrl) missing.push("Upstash Redis URL");
+        if (!config.redisToken) missing.push("Upstash Redis Token");
+      }
+    }
+    return missing;
+  };
 
   const fieldErr = (missing: boolean) =>
     showFieldErrors && !isConfigComplete && missing ? "border-red-500 ring-2 ring-red-500/20" : "";
@@ -204,9 +281,32 @@ export default function RAGChatPage() {
           );
         }
         setDbStatus(response.ok ? 'online' : 'offline');
+        if (response.ok) {
+          lastOfflineToastRef.current = false;
+        } else if (!lastOfflineToastRef.current) {
+          lastOfflineToastRef.current = true;
+          pushToast({
+            type: "error",
+            title: "Vector Store Offline",
+            code: "VECTOR_STORE_UNREACHABLE",
+            status: response.status,
+            source: `GET /api/health (${config.vectorStoreProvider || "chroma"})`,
+            message: data?.error || `Health check failed for ${config.vectorStoreProvider || "chroma"} vector database.`,
+            hint: "Verify your vector database is running and check Vector Store URL/API Key in Settings.",
+          });
+        }
       } catch (err: any) {
         if (err?.name !== "AbortError") {
           setDbStatus('offline');
+          if (!lastOfflineToastRef.current) {
+            lastOfflineToastRef.current = true;
+            pushToast(
+              parseApiErrorPayload(err, {
+                title: "Vector Store Health Check Failed",
+                source: `GET /api/health (${config.vectorStoreProvider || "chroma"})`,
+              })
+            );
+          }
         }
       }
     };
@@ -219,7 +319,7 @@ export default function RAGChatPage() {
       clearTimeout(debounceTimer);
       clearInterval(interval);
     };
-  }, [config.vectorStoreProvider, config.vectorStoreUrl, config.vectorStoreApiKey, config.vectorStoreIndex]);
+  }, [config.vectorStoreProvider, config.vectorStoreUrl, config.vectorStoreApiKey, config.vectorStoreIndex, pushToast]);
 
   // Fetch Library on Load or Tenant/Vector Store Change (debounced after initial mount)
   useEffect(() => {
@@ -254,12 +354,26 @@ export default function RAGChatPage() {
               : []
           );
         } else {
+          const errData = await safeReadJson(response);
           setIndexedDocuments([]);
+          pushToast(
+            parseApiErrorPayload(errData, {
+              title: "Failed to Load Document Library",
+              source: `GET /api/documents (${config.vectorStoreProvider || "chroma"})`,
+              status: response.status,
+            })
+          );
         }
       } catch (e: any) {
         if (e?.name !== "AbortError") {
           console.error("Failed to fetch library", e);
           setIndexedDocuments([]);
+          pushToast(
+            parseApiErrorPayload(e, {
+              title: "Failed to Load Document Library",
+              source: `GET /api/documents (${config.vectorStoreProvider || "chroma"})`,
+            })
+          );
         }
       }
     };
@@ -270,28 +384,22 @@ export default function RAGChatPage() {
       controller.abort();
       clearTimeout(debounceTimer);
     };
-  }, [config.tenantId, config.userRoles, config.vectorStoreProvider, config.vectorStoreUrl, config.vectorStoreApiKey, config.vectorStoreIndex]);
+  }, [config.tenantId, config.userRoles, config.vectorStoreProvider, config.vectorStoreUrl, config.vectorStoreApiKey, config.vectorStoreIndex, pushToast]);
 
   const chat = useChat({
     onError: (err) => {
-      setNotification({ 
-        message: `Model Error: ${err.message || "Failed to reach inference provider."}`, 
-        type: 'error' 
-      });
+      pushToast(
+        parseApiErrorPayload(err, {
+          title: "Chat Generation Failed",
+          source: `POST /api/chat (${config.provider}/${config.modelId})`,
+        })
+      );
     }
   });
 
   const { messages = [] } = chat;
   const c = chat as any;
   const isChatLoading = c.isLoading || c.status === "submitted" || c.status === "streaming";
-
-  // Auto-hide notification
-  useEffect(() => {
-    if (notification) {
-      const timer = setTimeout(() => setNotification(null), 8000);
-      return () => clearTimeout(timer);
-    }
-  }, [notification]);
 
   // Auto-scroll chat
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -305,19 +413,38 @@ export default function RAGChatPage() {
     e.preventDefault();
     if (!hasApiKey || !isConfigComplete) {
       setShowFieldErrors(true);
-      setNotification({ message: "Action Blocked: Please resolve the highlighted configuration errors in the sidebar.", type: 'error' });
+      const missing = getMissingConfigFields();
+      pushToast({
+        type: "error",
+        title: "Configuration Incomplete",
+        code: "CONFIG_INCOMPLETE",
+        source: "Client Validation",
+        message: "Complete the required settings before starting a chat.",
+        details: missing.length > 0 ? missing : undefined,
+        hint: "Fill in the highlighted fields in Settings.",
+      });
       setShowSettings(true);
       return;
     }
     if (indexedDocuments.length === 0) {
-      setNotification({ message: "Context Required: Please upload at least one file to provide the model with context.", type: 'info' });
+      pushToast({
+        type: "info",
+        title: "No Documents Indexed",
+        code: "CONTEXT_REQUIRED",
+        message: "Upload at least one file or sync a connector to provide context.",
+      });
       return;
     }
     if (!localInput.trim() || isChatLoading) return;
     
     const activeDocs = indexedDocuments.filter(d => d.active).map(d => d.name);
     if (activeDocs.length === 0) {
-      setNotification({ message: "Context Required: Please ensure at least one document is checked in the library.", type: 'info' });
+      pushToast({
+        type: "info",
+        title: "No Active Documents Selected",
+        code: "CONTEXT_REQUIRED",
+        message: "Check at least one document in the library sidebar.",
+      });
       return;
     }
     
@@ -331,7 +458,12 @@ export default function RAGChatPage() {
       else if (typeof c.append === 'function') await c.append({ role: "user", content: currentInput }, { body });
       else if (typeof c.handleSubmit === 'function') await c.handleSubmit(e, { body });
     } catch (err: any) {
-      setNotification({ message: `Inference Error: ${err.message || "Connection refused by provider."}`, type: 'error' });
+      pushToast(
+        parseApiErrorPayload(err, {
+          title: "Inference Request Failed",
+          source: `POST /api/chat (${config.provider}/${config.modelId})`,
+        })
+      );
       setLocalInput(currentInput);
     }
   };
@@ -341,13 +473,26 @@ export default function RAGChatPage() {
     
     if (!isConfigComplete) {
       setShowFieldErrors(true);
-      setNotification({ message: "Action Blocked: Please complete the System Configuration before indexing data.", type: 'error' });
+      const missing = getMissingConfigFields();
+      pushToast({
+        type: "error",
+        title: "Configuration Incomplete",
+        code: "CONFIG_INCOMPLETE",
+        source: "Client Validation",
+        message: "Complete the required settings before indexing documents.",
+        details: missing.length > 0 ? missing : undefined,
+        hint: "Fill in the highlighted fields in Settings.",
+      });
       setShowSettings(true);
       return;
     }
 
     if (!files || files.length === 0) {
-      setNotification({ message: "No files staged. Please select files first.", type: 'info' });
+      pushToast({
+        type: "info",
+        title: "No Files Selected",
+        message: "Select one or more files before clicking Index.",
+      });
       return;
     }
 
@@ -357,7 +502,13 @@ export default function RAGChatPage() {
 
     if (needsKey && !effectiveEmbeddingKey) {
       setShowFieldErrors(true);
-      setNotification({ message: "Upload Blocked: API Key is required for indexing (embeddings).", type: 'error' });
+      pushToast({
+        type: "error",
+        title: "Embedding API Key Required",
+        code: "CONFIG_INCOMPLETE",
+        source: "Client Validation",
+        message: `Provide an API key for ${embeddingProvider} embeddings in Settings.`,
+      });
       setShowSettings(true);
       return;
     }
@@ -382,21 +533,55 @@ export default function RAGChatPage() {
           uploadedNames.forEach(name => { if (!updated.find(d => d.name === name)) updated.push({ name, active: true }); });
           return updated;
         });
+        const fileErrors: string[] = Array.isArray(data.fileErrors) ? data.fileErrors : [];
         if (isPartial) {
-          setNotification({
-            message: data.warning || `Indexed new version, but failed to remove previous versions for: ${staleFailed.join(", ")}`,
-            type: 'error',
+          pushToast({
+            type: "warning",
+            title: "Indexed With Stale Cleanup Warning",
+            code: "PARTIAL_STALE_CLEANUP",
+            status: response.status,
+            source: "POST /api/upload",
+            message: data.warning || "Indexed new versions, but failed to remove previous versions for some documents.",
+            details: staleFailed.map((f) => `Previous version cleanup failed: ${f}`),
+            hint: "Re-upload or delete and re-index those files once the vector store is stable.",
           });
-        } else if (Array.isArray(data.skippedFiles) && data.skippedFiles.length > 0) {
-          setNotification({ message: `Skipped files: ${data.skippedFiles.join(", ")}`, type: 'info' });
+        } else if (fileErrors.length > 0 || (Array.isArray(data.skippedFiles) && data.skippedFiles.length > 0)) {
+          pushToast({
+            type: "warning",
+            title: "Some Files Were Skipped",
+            code: "PARTIAL_UPLOAD_SKIPPED",
+            source: "POST /api/upload",
+            message: `Indexed ${uploadedNames.length} file(s), skipped ${data.skippedFiles?.length || fileErrors.length} file(s).`,
+            details: fileErrors.length > 0 ? fileErrors : data.skippedFiles,
+          });
+        } else {
+          pushToast({
+            type: "success",
+            title: "Documents Indexed",
+            source: "POST /api/upload",
+            message: data.message || `Indexed ${uploadedNames.length} file(s).`,
+          });
         }
         setTimeout(() => setUploadStatus(null), 3000);
         setFiles(null);
       } else {
         const error = await safeReadJson(response);
-        setUploadStatus(`Error: ${error.error || "Failed"}`);
+        const toast = parseApiErrorPayload(error, {
+          title: "Document Upload Failed",
+          source: "POST /api/upload",
+          status: response.status,
+        });
+        setUploadStatus(`Error: ${toast.message}`);
+        pushToast(toast);
       }
-    } catch (err) { setUploadStatus("Error occurred."); } finally { setIsUploading(false); }
+    } catch (err) {
+      const toast = parseApiErrorPayload(err, {
+        title: "Upload Request Failed",
+        source: "POST /api/upload",
+      });
+      setUploadStatus(`Error: ${toast.message}`);
+      pushToast(toast);
+    } finally { setIsUploading(false); }
   };
 
   const toggleDoc = (name: string) => {
@@ -419,13 +604,29 @@ export default function RAGChatPage() {
       });
       if (response.ok) {
         setIndexedDocuments(prev => prev.filter(d => d.name !== name));
-        setNotification({ message: `Successfully removed ${name}`, type: 'success' });
+        pushToast({
+          type: "success",
+          title: "Document Deleted",
+          source: "DELETE /api/documents",
+          message: `Removed "${name}" from vector store.`,
+        });
       } else {
         const err = await safeReadJson(response);
-        throw new Error(err.error || "Failed to delete");
+        pushToast(
+          parseApiErrorPayload(err, {
+            title: `Failed to Delete "${name}"`,
+            source: "DELETE /api/documents",
+            status: response.status,
+          })
+        );
       }
     } catch (e: any) { 
-      setNotification({ message: `Delete Error: ${e.message}`, type: 'error' });
+      pushToast(
+        parseApiErrorPayload(e, {
+          title: `Failed to Delete "${name}"`,
+          source: "DELETE /api/documents",
+        })
+      );
     }
   };
 
@@ -493,22 +694,7 @@ export default function RAGChatPage() {
   return (
     <div className="flex h-dvh bg-slate-50 dark:bg-[#020617] text-slate-900 dark:text-emerald-50/90 overflow-hidden font-sans selection:bg-emerald-200 dark:selection:bg-emerald-500/30">
       
-      {/* Notification Toast */}
-      {notification && (
-        <div
-          role="status"
-          aria-live="polite"
-          className={cn(
-          "fixed top-6 left-1/2 -translate-x-1/2 z-[100] flex items-center gap-3 px-5 py-3.5 max-w-[calc(100vw-2rem)] rounded-2xl shadow-lg border",
-          notification.type === 'error' ? "bg-red-600 border-red-500 text-white" : 
-          notification.type === 'success' ? "bg-emerald-700 border-emerald-600 text-white" :
-          "bg-slate-900 border-slate-700 text-white"
-        )}>
-          <span className="shrink-0" aria-hidden="true">{notification.type === 'error' ? <Shield size={18} /> : notification.type === 'success' ? <CheckSquare size={18} /> : <HelpCircle size={18} />}</span>
-          <p className="text-xs font-bold tracking-wide leading-snug">{notification.message}</p>
-          <button type="button" aria-label="Close notification" onClick={() => setNotification(null)} className="ml-2 shrink-0 p-1 rounded hover:bg-white/15 transition-colors"><X size={14} /></button>
-        </div>
-      )}
+      <ToastViewport toasts={toasts} onDismiss={dismissToast} />
 
       {/* Mobile Sidebar Backdrop */}
       {isSidebarOpen && (
@@ -1465,8 +1651,8 @@ export default function RAGChatPage() {
         onClose={() => setShowConnectorsModal(false)}
         config={config}
         isConfigComplete={isConfigComplete}
-        onNotify={(message, type) => setNotification({ message, type })}
-        onSyncSuccess={(syncedFiles, message, partial) => {
+        onNotify={notifyModal}
+        onSyncSuccess={(syncedFiles, message, partial, details) => {
           setIndexedDocuments(prev => {
             const updated = [...prev];
             syncedFiles.forEach(name => {
@@ -1474,7 +1660,14 @@ export default function RAGChatPage() {
             });
             return updated;
           });
-          setNotification({ message, type: partial ? 'error' : 'success' });
+          pushToast({
+            type: partial ? "warning" : "success",
+            title: partial ? "Connector Synced With Warnings" : "Connector Synced",
+            code: partial ? "PARTIAL_STALE_CLEANUP" : undefined,
+            source: "POST /api/connectors",
+            message,
+            details,
+          });
         }}
       />
 
@@ -1483,7 +1676,7 @@ export default function RAGChatPage() {
         onClose={() => setShowAuditModal(false)}
         config={config}
         isConfigComplete={isConfigComplete}
-        onNotify={(message, type) => setNotification({ message, type })}
+        onNotify={notifyModal}
       />
     </div>
   );

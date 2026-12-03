@@ -224,3 +224,153 @@ export function assertSafeDocxZip(buf: Buffer): void {
     }
   }
 }
+
+export interface PublicErrorPayload {
+  error: string;
+  code: string;
+  status: number;
+  hint?: string;
+  details?: string[];
+}
+
+export function formatZodIssues(
+  error: { issues?: Array<{ path?: PropertyKey[]; message?: string }> } | undefined | null
+): string[] {
+  if (!error?.issues || !Array.isArray(error.issues)) return [];
+  return error.issues.slice(0, 6).map((issue) => {
+    const field = Array.isArray(issue.path) && issue.path.length > 0
+      ? issue.path.map((p) => String(p)).join(".")
+      : "payload";
+    return `${field}: ${sanitizeLog(String(issue.message || "Invalid value"))}`;
+  });
+}
+
+export function classifyPublicError(err: unknown, fallback: string): PublicErrorPayload {
+  const anyErr = err as any;
+  const rawMsg = sanitizeLog(String(anyErr?.message || (typeof err === "string" ? err : "") || "")).trim();
+  const nestedMsg = sanitizeLog(
+    String(
+      anyErr?.data?.error?.message ||
+      anyErr?.responseBody?.error?.message ||
+      anyErr?.cause?.message ||
+      ""
+    )
+  ).trim();
+  const statusCode = Number(
+    anyErr?.statusCode ?? anyErr?.status ?? anyErr?.response?.status ?? 0
+  );
+  const errCode = String(anyErr?.code ?? anyErr?.cause?.code ?? "").toUpperCase();
+  const combined = `${rawMsg} ${nestedMsg}`.trim();
+
+  if (
+    statusCode === 401 ||
+    statusCode === 403 ||
+    /api[ _-]?key.*(invalid|incorrect|expired|missing|not valid)|invalid_api_key|authentication_error|permission_denied|incorrect api key|unauthorized/i.test(combined)
+  ) {
+    return {
+      status: 401,
+      code: "PROVIDER_AUTH_FAILED",
+      error: "Provider authentication failed (401/403): API key is invalid, expired, or lacks permission for this model.",
+      hint: "Verify your API key in Settings and ensure it matches the selected provider.",
+    };
+  }
+
+  if (
+    statusCode === 402 ||
+    /insufficient_quota|credit balance|payment required|exceeded your current quota|billing.*not enabled/i.test(combined)
+  ) {
+    return {
+      status: 402,
+      code: "PROVIDER_QUOTA_EXCEEDED",
+      error: "Provider quota or billing limit reached: insufficient credits or quota.",
+      hint: "Check billing and quota limits in your AI provider dashboard or switch providers.",
+    };
+  }
+
+  if (
+    statusCode === 429 ||
+    /rate[ _-]?limit|too many requests|resource_exhausted/i.test(combined)
+  ) {
+    return {
+      status: 429,
+      code: "PROVIDER_RATE_LIMITED",
+      error: "Provider rate limit reached (429): too many requests.",
+      hint: "Wait a moment and retry, or use a different model/tier.",
+    };
+  }
+
+  if (
+    (statusCode === 404 && /model|not found|does not exist|not supported/i.test(combined)) ||
+    /models\/[^\s]+.*not found|model .* not found|model_not_found/i.test(combined)
+  ) {
+    return {
+      status: 404,
+      code: "MODEL_NOT_FOUND",
+      error: "Model not found (404): configured Model ID is unavailable or unsupported for this endpoint.",
+      hint: "Open Settings and check the Model ID and Embedding Model ID.",
+    };
+  }
+
+  if (/context[ _-]?length|maximum context|too many tokens|prompt is too long|token limit|content_length_exceeded/i.test(combined)) {
+    return {
+      status: 400,
+      code: "CONTEXT_LENGTH_EXCEEDED",
+      error: "Context length exceeded: prompt and retrieved chunks exceed the model token window.",
+      hint: "Clear chat history, uncheck some documents, or switch to a larger-context model.",
+    };
+  }
+
+  if (/ollama/i.test(combined) && /econnrefused|fetch failed|connect|timeout/i.test(combined)) {
+    return {
+      status: 503,
+      code: "OLLAMA_UNREACHABLE",
+      error: "Local Ollama server is unreachable.",
+      hint: "Start Ollama locally (ollama serve) and confirm the configured model is pulled.",
+    };
+  }
+
+  if (/chromadb|failed to connect to chroma|qdrant.*(failed|unreachable|error)|pinecone.*(failed|unreachable|error)|pgvector/i.test(combined)) {
+    return {
+      status: 503,
+      code: "VECTOR_STORE_UNREACHABLE",
+      error: "Vector database is unreachable or returned an error.",
+      hint: "Confirm Chroma/Qdrant/Pinecone/PgVector is running and check the Vector Store settings.",
+    };
+  }
+
+  if (
+    ["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "ABORT_ERR"].includes(errCode) ||
+    /timed out|timeout|aborted/i.test(combined)
+  ) {
+    return {
+      status: 504,
+      code: "UPSTREAM_TIMEOUT",
+      error: "Upstream request timed out waiting for the AI provider or database.",
+      hint: "Retry the request or verify network connectivity.",
+    };
+  }
+
+  if (/docx|zip64|zip|corrupt.*archive|exceeds safety limit|unsupported.*compression|pdf/i.test(rawMsg)) {
+    return {
+      status: 400,
+      code: "FILE_PARSE_ERROR",
+      error: rawMsg || fallback,
+      hint: "Verify the file is a valid, uncorrupted document within allowed size limits.",
+    };
+  }
+
+  if (/required|invalid|must be|must use|must not|prohibited|disallowed|only read-only|unbalanced|blocked|unsupported|malformed|dedicated embedding|exceeds .* limit|currently locked|lock unavailable|no valid|returned 0 rows|empty response|no readable|no redis keys|queue capacity/i.test(rawMsg)) {
+    return {
+      status: 400,
+      code: "VALIDATION_ERROR",
+      error: rawMsg,
+    };
+  }
+
+  return {
+    status: 500,
+    code: "INTERNAL_ERROR",
+    error: fallback,
+    hint: "Check the server terminal logs for full diagnostic details.",
+  };
+}

@@ -1,7 +1,11 @@
 /** @type {import('next').NextConfig} */
 import path from "path";
 
+const customDistDir = process.env.NEXT_DIST_DIR?.trim() || "";
+const distDir = /^\.next(?:-[a-zA-Z0-9_-]+)?$/.test(customDistDir) ? customDistDir : ".next";
+
 const nextConfig = {
+  distDir,
   ...(process.env.DOCKER_BUILD === "1" ? { output: "standalone" } : {}),
   outputFileTracingRoot: path.join(process.cwd(), "./"),
   serverExternalPackages: ["chromadb", "pdf-parse", "pg", "mysql2", "undici"],

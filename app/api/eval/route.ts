@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { ConfigSchema } from "@/lib/config";
 import { rateLimit } from "@/lib/rate-limit";
-import { getClientIp, isSafeFilename, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
+import { classifyPublicError, getClientIp, isSafeFilename, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
 import { resolveAuthContext } from "@/lib/auth";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { evaluateRagCases } from "@/lib/eval";
@@ -103,7 +103,10 @@ export async function POST(req: Request) {
   } catch (error: any) {
     const msg = error?.message || "Evaluation failed";
     console.error("[Eval] Error:", sanitizeLog(msg));
-    const isClientError = /required|invalid|must be|must use|must not|prohibited|disallowed|blocked|unsupported|malformed|dedicated embedding/i.test(msg);
-    return NextResponse.json({ error: isClientError ? sanitizeLog(msg) : "Evaluation failed" }, { status: isClientError ? 400 : 500 });
+    const classified = classifyPublicError(error, "Evaluation failed");
+    return NextResponse.json(
+      { error: classified.error, code: classified.code, ...(classified.hint ? { hint: classified.hint } : {}) },
+      { status: classified.status }
+    );
   }
 }

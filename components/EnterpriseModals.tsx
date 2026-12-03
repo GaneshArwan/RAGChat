@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { X, ShieldCheck, Copy, RefreshCw, Activity, Play, FlaskConical, Terminal, Search } from "lucide-react";
 import { AppConfig } from "@/lib/config";
 import type { ConnectorType } from "@/lib/connectors/types";
+import { parseApiErrorPayload, ToastInput, ToastType } from "@/components/ToastViewport";
 
 interface ConnectorMeta {
   type: ConnectorType;
@@ -24,8 +25,8 @@ interface ConnectorsHubModalProps {
   onClose: () => void;
   config: AppConfig;
   isConfigComplete: boolean;
-  onSyncSuccess: (files: string[], message: string, partial?: boolean) => void;
-  onNotify: (message: string, type: "error" | "success" | "info") => void;
+  onSyncSuccess: (files: string[], message: string, partial?: boolean, details?: string[]) => void;
+  onNotify: (message: string | ToastInput, type?: ToastType) => void;
 }
 
 const CATEGORIES: Array<"All" | ConnectorMeta["category"]> = [
@@ -221,12 +222,25 @@ export function ConnectorsHubModal({
       });
       const data = await safeReadJson(res);
       if (!res.ok) {
-        onNotify(data.error || "Connector sync failed", "error");
+        onNotify(
+          parseApiErrorPayload(data, {
+            title: "Connector Sync Failed",
+            source: `POST ${endpoint} (${selected})`,
+            status: res.status,
+          })
+        );
         return;
       }
 
       if (runAsync) {
-        onNotify(`Async ingestion job queued (${data.jobId}). Check Audit / API -> Audit & Jobs for progress.`, "info");
+        onNotify({
+          type: "info",
+          title: "Ingestion Job Queued",
+          code: "JOB_QUEUED",
+          source: `POST /api/jobs (${selected})`,
+          message: `Async job ${data.jobId} queued for indexing.`,
+          hint: "Open Audit / API -> Audit & Jobs to monitor progress.",
+        });
         handleClose();
         return;
       }
@@ -235,11 +249,17 @@ export function ConnectorsHubModal({
       onSyncSuccess(
         data.indexedFiles || [],
         isPartial ? (data.warning || data.message || "Synced with stale version cleanup failures") : (data.message || "Connector synced"),
-        isPartial
+        isPartial,
+        isPartial ? data.staleCleanupFailed : undefined
       );
       handleClose();
     } catch (err: any) {
-      onNotify(err?.message || "Connector sync failed", "error");
+      onNotify(
+        parseApiErrorPayload(err, {
+          title: "Connector Sync Failed",
+          source: `POST ${runAsync ? "/api/jobs" : "/api/connectors"} (${selected})`,
+        })
+      );
     } finally {
       setSyncing(false);
     }
@@ -713,7 +733,7 @@ export function AuditApiModal({
   onClose: () => void;
   config: AppConfig;
   isConfigComplete?: boolean;
-  onNotify?: (message: string, type: "error" | "success" | "info") => void;
+  onNotify?: (message: string | ToastInput, type?: ToastType) => void;
 }) {
   const [tab, setTab] = useState<"audit" | "eval" | "api">("audit");
   const [events, setEvents] = useState<any[]>([]);
@@ -815,12 +835,23 @@ export function AuditApiModal({
       });
       const data = await safeReadJson(res);
       if (!res.ok) {
-        setEvalError(data.error || "Evaluation failed");
+        const toast = parseApiErrorPayload(data, {
+          title: "Evaluation Failed",
+          source: "POST /api/eval",
+          status: res.status,
+        });
+        setEvalError(toast.message);
+        onNotify?.(toast);
       } else {
         setEvalSummary(data.summary);
       }
     } catch (err: any) {
-      setEvalError(err?.message || "Evaluation failed");
+      const toast = parseApiErrorPayload(err, {
+        title: "Evaluation Failed",
+        source: "POST /api/eval",
+      });
+      setEvalError(toast.message);
+      onNotify?.(toast);
     } finally {
       setEvalRunning(false);
     }

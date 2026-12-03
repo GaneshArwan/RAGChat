@@ -3548,7 +3548,7 @@ test("58. Loop Sweep 42: in-flight 5xx/network rollback (not 4xx), Postgres/MySQ
   const pageSrc = fs.readFileSync("app/page.tsx", "utf8");
   assert.ok(pageSrc.includes("response.status === 207"));
   assert.ok(pageSrc.includes("staleCleanupFailed"));
-  assert.ok(pageSrc.includes("type: partial ? 'error' : 'success'"));
+  assert.ok(pageSrc.includes('type: partial ? "warning" : "success"'));
 
   const modalsSrc = fs.readFileSync("components/EnterpriseModals.tsx", "utf8");
   assert.ok(modalsSrc.includes("res.status === 207"));
@@ -4206,5 +4206,52 @@ test("68. Loop Sweep 52: ClickHouse/BigQuery escaped identifiers & functions, Sn
     if (prevRedisUrl === undefined) delete process.env.REDIS_URL;
     else process.env.REDIS_URL = prevRedisUrl;
   }
+});
+
+test("69. Detailed error classification: classifyPublicError maps provider/DB/timeout/validation errors safely without leaking internal IPs", () => {
+  const authErr = validation.classifyPublicError({ statusCode: 401, message: "Incorrect API key provided" }, "Fallback");
+  assert.equal(authErr.code, "PROVIDER_AUTH_FAILED");
+  assert.equal(authErr.status, 401);
+  assert.ok(authErr.hint);
+
+  const rateErr = validation.classifyPublicError({ status: 429, message: "RESOURCE_EXHAUSTED" }, "Fallback");
+  assert.equal(rateErr.code, "PROVIDER_RATE_LIMITED");
+  assert.equal(rateErr.status, 429);
+
+  const quotaErr = validation.classifyPublicError({ message: "You exceeded your current quota, please check billing" }, "Fallback");
+  assert.equal(quotaErr.code, "PROVIDER_QUOTA_EXCEEDED");
+  assert.equal(quotaErr.status, 402);
+
+  const modelErr = validation.classifyPublicError({ statusCode: 404, message: "models/gemini-bad is not found" }, "Fallback");
+  assert.equal(modelErr.code, "MODEL_NOT_FOUND");
+  assert.equal(modelErr.status, 404);
+
+  const ctxErr = validation.classifyPublicError({ message: "This model's maximum context length is 8192 tokens" }, "Fallback");
+  assert.equal(ctxErr.code, "CONTEXT_LENGTH_EXCEEDED");
+  assert.equal(ctxErr.status, 400);
+
+  const chromaErr = validation.classifyPublicError({ message: "Failed to connect to chromadb on 10.0.0.5:8000" }, "Fallback");
+  assert.equal(chromaErr.code, "VECTOR_STORE_UNREACHABLE");
+  assert.equal(chromaErr.status, 503);
+  assert.equal(chromaErr.error.includes("10.0.0.5"), false);
+
+  const ollamaErr = validation.classifyPublicError({ message: "Ollama fetch failed: ECONNREFUSED" }, "Fallback");
+  assert.equal(ollamaErr.code, "OLLAMA_UNREACHABLE");
+  assert.equal(ollamaErr.status, 503);
+
+  const timeoutErr = validation.classifyPublicError({ code: "ETIMEDOUT", message: "Request timed out" }, "Fallback");
+  assert.equal(timeoutErr.code, "UPSTREAM_TIMEOUT");
+  assert.equal(timeoutErr.status, 504);
+
+  const internalErr = validation.classifyPublicError({ message: "connect ECONNREFUSED 10.0.1.50:5432" }, "Internal generation error");
+  assert.equal(internalErr.code, "INTERNAL_ERROR");
+  assert.equal(internalErr.status, 500);
+  assert.equal(internalErr.error, "Internal generation error");
+  assert.equal(internalErr.error.includes("10.0.1.50"), false);
+
+  const zodDetails = validation.formatZodIssues({
+    issues: [{ path: ["config", "modelId"], message: "Required" }],
+  });
+  assert.deepEqual(zodDetails, ["config.modelId: Required"]);
 });
 

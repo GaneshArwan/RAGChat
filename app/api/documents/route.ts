@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { canUseServerEnvCreds, ConfigSchema, isValidPgIdentifier, validateSafePgUrl, validateSafeUrl } from "@/lib/config";
 import { encodePathSegment, normalizeCleanBaseUrl } from "@/lib/connectors/types";
 import { rateLimit } from "@/lib/rate-limit";
-import { sanitizeLog, isSafeFilename, getClientIp, readRequestJsonBounded, PayloadTooLargeError } from "@/lib/validation";
+import { classifyPublicError, sanitizeLog, isSafeFilename, getClientIp, readRequestJsonBounded, PayloadTooLargeError } from "@/lib/validation";
 import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
 import { recordAuditEvent, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
@@ -126,7 +126,11 @@ export async function GET(req: Request) {
     return NextResponse.json({ documents });
   } catch (error: any) {
     console.error("[Documents] List error:", sanitizeLog(error.message || "Unknown error"));
-    return NextResponse.json({ error: "Failed to list documents" }, { status: 500 });
+    const classified = classifyPublicError(error, "Failed to list documents");
+    return NextResponse.json(
+      { error: classified.error, code: classified.code, ...(classified.hint ? { hint: classified.hint } : {}) },
+      { status: classified.status }
+    );
   }
 }
 
@@ -273,11 +277,14 @@ export async function DELETE(req: Request) {
     return NextResponse.json({ message: `Successfully deleted ${filename}` });
   } catch (error: any) {
     if (error instanceof DistributedLockTimeoutError) {
-      return NextResponse.json({ error: error.message }, { status: 409 });
+      return NextResponse.json({ error: error.message, code: "LOCK_TIMEOUT", hint: "Wait a moment for the concurrent update to finish and retry." }, { status: 409 });
     }
     const msg = error?.message || "Failed to delete document";
     console.error("[Documents] Delete error:", sanitizeLog(msg));
-    const isClientError = /required|invalid|must be|must use|must not|prohibited|disallowed|blocked|unsupported|malformed/i.test(msg);
-    return NextResponse.json({ error: isClientError ? sanitizeLog(msg) : "Failed to delete document" }, { status: isClientError ? 400 : 500 });
+    const classified = classifyPublicError(error, "Failed to delete document");
+    return NextResponse.json(
+      { error: classified.error, code: classified.code, ...(classified.hint ? { hint: classified.hint } : {}) },
+      { status: classified.status }
+    );
   }
 }

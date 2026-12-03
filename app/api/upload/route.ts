@@ -8,7 +8,7 @@ import { DocxLoader } from "@langchain/community/document_loaders/fs/docx";
 import { ConfigSchema } from "@/lib/config";
 import { Document } from "@langchain/core/documents";
 import { rateLimit } from "@/lib/rate-limit";
-import { assertSafeDocxZip, sanitizeLog, isSafeFilename, getClientIp, readFormDataBounded, PayloadTooLargeError } from "@/lib/validation";
+import { assertSafeDocxZip, classifyPublicError, sanitizeLog, isSafeFilename, getClientIp, readFormDataBounded, PayloadTooLargeError } from "@/lib/validation";
 import { parseCsv } from "@/lib/connectors/types";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { getEmbeddings } from "@/lib/embeddings";
@@ -121,6 +121,7 @@ export async function POST(req: Request) {
     const allDocs: Document[] = [];
     const indexedFiles: string[] = [];
     const skippedFiles: string[] = [];
+    const fileErrors: string[] = [];
     const unchangedFiles: string[] = [];
     const pendingHashes: Array<{ filename: string; hash: string; storeKey?: string; hadExisting?: boolean }> = [];
     let totalRedactions = 0;
@@ -130,11 +131,13 @@ export async function POST(req: Request) {
       if (!isSafeFilename(file.name)) {
         console.warn(`[Upload] Unsafe filename format: ${sanitizeLog(file.name)}. Skipping.`);
         skippedFiles.push(file.name);
+        fileErrors.push(`${file.name}: Invalid filename characters`);
         continue;
       }
       if (protectedFiles.has(file.name)) {
         console.warn(`[Upload] RBAC blocked overwrite of protected document: ${sanitizeLog(file.name)}`);
         skippedFiles.push(file.name);
+        fileErrors.push(`${file.name}: Overwrite blocked by role permissions`);
         continue;
       }
 
@@ -193,6 +196,7 @@ export async function POST(req: Request) {
         } else {
           console.warn(`[Upload] Unsupported file type: ${sanitizeLog(extension).replace(/[\r\n]+/g, " ")}. Skipping.`);
           skippedFiles.push(file.name);
+          fileErrors.push(`${file.name}: Unsupported file type (.${extension || "unknown"})`);
           continue;
         }
 
@@ -207,8 +211,10 @@ export async function POST(req: Request) {
           groupedUploads.set(file.name, { docs: [...boundedDocs], sourceType: extension || "upload" });
         }
       } catch (err: any) {
+        const classified = classifyPublicError(err, "Could not parse file");
         console.error(`[Upload] Failed to process ${sanitizeLog(file.name)}:`, sanitizeLog(err.message || "Unknown error"));
         skippedFiles.push(file.name);
+        fileErrors.push(`${file.name}: ${classified.error}`);
       }
     }
 
@@ -252,11 +258,18 @@ export async function POST(req: Request) {
           pendingHashes.push({ filename, hash: delta.hash, storeKey: delta.storeKey, hadExisting: delta.hadExisting });
         } else {
           skippedFiles.push(filename);
+          fileErrors.push(`${filename}: No readable text extracted`);
         }
       }
 
       if (allDocs.length === 0 && unchangedFiles.length === 0) {
-        return NextResponse.json({ error: "No valid documents processed", skippedFiles }, { status: 400 });
+        return NextResponse.json({
+          error: "No valid documents could be indexed",
+          code: "UPLOAD_NO_VALID_DOCS",
+          hint: "Review the per-file errors and retry with valid documents.",
+          details: fileErrors,
+          skippedFiles,
+        }, { status: 400 });
       }
 
       if (allDocs.length > 0) {
@@ -308,6 +321,7 @@ export async function POST(req: Request) {
         staleCleanupFailed,
         indexedFiles,
         skippedFiles,
+        fileErrors,
         unchangedFiles,
         redactions: totalRedactions,
       }, { status: 207 });
@@ -319,16 +333,24 @@ export async function POST(req: Request) {
         : "Successfully indexed documents",
       indexedFiles,
       skippedFiles,
+      fileErrors,
       unchangedFiles,
       redactions: totalRedactions,
     });
   } catch (error: any) {
     if (error instanceof DistributedLockTimeoutError) {
-      return NextResponse.json({ error: error.message }, { status: 409 });
+      return NextResponse.json({ error: error.message, code: "LOCK_TIMEOUT", hint: "Wait a moment for the concurrent update to finish and retry." }, { status: 409 });
     }
     const msg = error?.message || "Failed to process documents";
     console.error("Upload error:", sanitizeLog(msg));
-    const isClientError = /required|invalid|must be|must use|must not|prohibited|disallowed|blocked|unsupported|malformed|dedicated embedding/i.test(msg);
-    return NextResponse.json({ error: isClientError ? sanitizeLog(msg) : "Failed to process documents" }, { status: isClientError ? 400 : 500 });
+    const classified = classifyPublicError(error, "Failed to process documents");
+    return NextResponse.json(
+      {
+        error: classified.error,
+        code: classified.code,
+        ...(classified.hint ? { hint: classified.hint } : {}),
+      },
+      { status: classified.status }
+    );
   }
 }

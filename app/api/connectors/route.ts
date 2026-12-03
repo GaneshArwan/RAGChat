@@ -4,7 +4,7 @@ import { z } from "zod";
 import { Document } from "@langchain/core/documents";
 import { ConfigSchema } from "@/lib/config";
 import { rateLimit } from "@/lib/rate-limit";
-import { getClientIp, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
+import { classifyPublicError, getClientIp, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
 import { ConnectorPayloadSchema, usesServerConnectorEnv } from "@/lib/connectors/types";
 import { getConnectorCatalog, runConnector } from "@/lib/connectors/registry";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
@@ -236,11 +236,20 @@ export async function POST(req: Request) {
     });
   } catch (error: any) {
     if (error instanceof DistributedLockTimeoutError) {
-      return NextResponse.json({ error: error.message }, { status: 409 });
+      return NextResponse.json({ error: error.message, code: "LOCK_TIMEOUT", hint: "Wait a moment for the concurrent update to finish and retry." }, { status: 409 });
     }
     const msg = error?.message || "Connector sync failed";
     console.error("[Connectors] Sync error:", sanitizeLog(msg));
     const isClientError = /required|invalid|must be|must use|must not|prohibited|disallowed|only read-only|unbalanced|blocked|unsupported|malformed/i.test(msg);
-    return NextResponse.json({ error: isClientError ? sanitizeLog(msg) : "Connector sync failed" }, { status: isClientError ? 400 : 500 });
+    const classified = classifyPublicError(error, "Connector sync failed");
+    const fallbackError = isClientError ? sanitizeLog(msg) : "Connector sync failed";
+    return NextResponse.json(
+      {
+        error: classified.code !== "INTERNAL_ERROR" ? classified.error : fallbackError,
+        code: classified.code,
+        ...(classified.hint ? { hint: classified.hint } : {}),
+      },
+      { status: classified.code !== "INTERNAL_ERROR" ? classified.status : (isClientError ? 400 : 500) }
+    );
   }
 }

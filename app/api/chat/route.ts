@@ -5,7 +5,7 @@ import { rateLimit } from "@/lib/rate-limit";
 import { ConfigSchema, AppConfig } from "@/lib/config";
 import { Document } from "@langchain/core/documents";
 import { wrapWithProviderCache } from "@/lib/cache";
-import { sanitizeLog, isSafeFilename, getClientIp, readRequestJsonBounded, PayloadTooLargeError } from "@/lib/validation";
+import { classifyPublicError, formatZodIssues, sanitizeLog, isSafeFilename, getClientIp, readRequestJsonBounded, PayloadTooLargeError } from "@/lib/validation";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { computeGroundedness, recordAuditEvent, redactPii, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
@@ -49,11 +49,23 @@ function extractContent(message: z.infer<typeof MessageSchema>): string {
   return "";
 }
 
-const jsonError = (error: string, status: number) =>
-  new Response(JSON.stringify({ error }), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
+const jsonError = (
+  error: string,
+  status: number,
+  extra?: { code?: string; hint?: string; details?: string[] }
+) =>
+  new Response(
+    JSON.stringify({
+      error,
+      ...(extra?.code ? { code: extra.code } : {}),
+      ...(extra?.hint ? { hint: extra.hint } : {}),
+      ...(extra?.details && extra.details.length > 0 ? { details: extra.details } : {}),
+    }),
+    {
+      status,
+      headers: { "Content-Type": "application/json" },
+    }
+  );
 
 export async function POST(req: Request) {
   try {
@@ -89,7 +101,11 @@ export async function POST(req: Request) {
     const validationResult = ChatSchema.safeParse(body);
     if (!validationResult.success) {
       console.error("[Chat] Validation Error:", z.treeifyError(validationResult.error));
-      return jsonError("Invalid request format", 400);
+      return jsonError("Invalid request format", 400, {
+        code: "VALIDATION_ERROR",
+        details: formatZodIssues(validationResult.error),
+        hint: "Review your chat settings and message payload.",
+      });
     }
     
     const { messages: schemaMessages, config, activeFilenames } = validationResult.data;
@@ -340,7 +356,12 @@ export async function POST(req: Request) {
                   streamErrored = true;
                   const cleanErr = sanitizeLog((err as any)?.message || "Internal generation error");
                   console.error("[Chat] Model stream error:", cleanErr);
-                  return CHAT_CLIENT_ERROR_RE.test(cleanErr) ? cleanErr : "Internal generation error";
+                  if (CHAT_CLIENT_ERROR_RE.test(cleanErr)) return cleanErr;
+                  const classified = classifyPublicError(err, "Internal generation error");
+                  if (classified.code !== "INTERNAL_ERROR") {
+                    return JSON.stringify({ error: classified.error, code: classified.code, hint: classified.hint });
+                  }
+                  return "Internal generation error";
                 },
               }) as any
             );
@@ -350,9 +371,15 @@ export async function POST(req: Request) {
           } catch (innerError: any) {
             const cleanMessage = sanitizeLog(innerError?.message || "Internal generation error");
             console.error("[Chat] Stream execution error:", cleanMessage);
-            const publicMessage = CHAT_CLIENT_ERROR_RE.test(cleanMessage)
-              ? cleanMessage
-              : "Internal generation error";
+            let publicMessage: string;
+            if (CHAT_CLIENT_ERROR_RE.test(cleanMessage)) {
+              publicMessage = cleanMessage;
+            } else {
+              const classified = classifyPublicError(innerError, "Internal generation error");
+              publicMessage = classified.code !== "INTERNAL_ERROR"
+                ? JSON.stringify({ error: classified.error, code: classified.code, hint: classified.hint })
+                : "Internal generation error";
+            }
             writer.write({ type: 'error', errorText: publicMessage });
           }
         }
@@ -360,6 +387,10 @@ export async function POST(req: Request) {
     });
   } catch (error: any) {
     console.error("[Chat] Route error:", sanitizeLog(error.message || "Unknown error"));
-    return jsonError("An error occurred", 500);
+    const classified = classifyPublicError(error, "An error occurred");
+    return jsonError(classified.error, classified.status, {
+      code: classified.code,
+      hint: classified.hint,
+    });
   }
 }
