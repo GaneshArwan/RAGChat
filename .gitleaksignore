@@ -1,0 +1,3 @@
+# Verified dummy test fixtures in tests/ragchat.test.mjs ("api-secret-123" / "jwt-secret-456")
+3cb9bd05159f253ffc1be46a1349f375e1b8bcd6:tests/ragchat.test.mjs:generic-api-key:246
+3cb9bd05159f253ffc1be46a1349f375e1b8bcd6:tests/ragchat.test.mjs:generic-api-key:270
