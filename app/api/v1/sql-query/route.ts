@@ -6,13 +6,13 @@ import { generateText } from "ai";
 import { ConfigSchema } from "@/lib/config";
 import { getModelProvider } from "@/lib/models";
 import { rateLimit } from "@/lib/rate-limit";
-import { getClientIp, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
+import { classifyPublicError, formatZodIssues, getClientIp, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
 import { assertReadOnlySelect, buildMysqlClientConfig, buildPgClientConfig, closePgClientBounded, rollbackPgClientBounded } from "@/lib/connectors/types";
 import { checkBearerAuth, recordAuditEvent, redactObjectPii, redactPii, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
 
 const SqlQuerySchema = z.object({
-  question: z.string().min(3).max(2000),
+  question: z.string().trim().min(3).max(2000),
   dbType: z.enum(["postgres", "mysql"]),
   connectionString: z.string().max(1000).optional(),
   maxRows: z.number().int().min(1).max(200).default(50),
@@ -69,7 +69,8 @@ function boundSqlCell(v: any, maxCellChars: number): any {
 function boundSqlRows(
   rows: any[],
   maxCellChars: number = 2000,
-  maxTotalChars: number = 250_000
+  maxTotalChars: number = 250_000,
+  maxCols: number = 100
 ): { rows: any[]; truncated: boolean } {
   const out: any[] = [];
   let totalChars = 0;
@@ -79,15 +80,20 @@ function boundSqlRows(
     let boundedRow: any;
     if (row && typeof row === "object" && !Array.isArray(row)) {
       boundedRow = {};
-      for (const [k, v] of Object.entries(row)) {
+      const entries = Object.entries(row);
+      if (entries.length > maxCols) truncated = true;
+      for (const [k, v] of entries.slice(0, maxCols)) {
         boundedRow[k] = boundSqlCell(v, maxCellChars);
       }
     } else {
       boundedRow = boundSqlCell(row, maxCellChars);
     }
     const rowLen = JSON.stringify(boundedRow)?.length || 2;
-    if (totalChars + rowLen > maxTotalChars && out.length > 0) {
+    if (totalChars + rowLen > maxTotalChars) {
       truncated = true;
+      if (out.length === 0) {
+        out.push({ _truncated: JSON.stringify(boundedRow).slice(0, Math.max(256, maxTotalChars)) + "..." });
+      }
       break;
     }
     out.push(boundedRow);
@@ -276,7 +282,10 @@ export async function POST(req: Request) {
 
     const parsed = SqlQuerySchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: "Invalid SQL query request", details: z.treeifyError(parsed.error) }, { status: 400 });
+      return NextResponse.json(
+        { error: "Invalid SQL query request", code: "VALIDATION_ERROR", details: formatZodIssues(parsed.error) },
+        { status: 400 }
+      );
     }
 
     const { question, dbType, connectionString, maxRows, config } = parsed.data;
@@ -395,7 +404,10 @@ export async function POST(req: Request) {
   } catch (error: any) {
     const msg = error?.message || "SQL query failed";
     console.error("[SQL Query] Error:", sanitizeLog(msg));
-    const isClientError = /required|prohibited|disallowed|only read-only|unbalanced|blocked|invalid|unsupported|malformed/i.test(msg);
-    return NextResponse.json({ error: isClientError ? sanitizeLog(msg) : "SQL query failed" }, { status: isClientError ? 400 : 500 });
+    const classified = classifyPublicError(error, "SQL query failed");
+    return NextResponse.json(
+      { error: classified.error, code: classified.code, ...(classified.hint ? { hint: classified.hint } : {}) },
+      { status: classified.status }
+    );
   }
 }

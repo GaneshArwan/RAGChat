@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Check, CheckSquare, Copy, HelpCircle, ShieldAlert, X } from "lucide-react";
 
 export type ToastType = "error" | "warning" | "success" | "info";
@@ -53,14 +53,20 @@ export function parseApiErrorPayload(
     }
   }
 
-  const rawMessage = String(payload?.error || payload?.message || "").trim();
+  const rawMessage = (
+    typeof payload?.error === "string"
+      ? payload.error
+      : typeof payload?.message === "string"
+        ? payload.message
+        : ""
+  ).trim();
   const isNetworkErr = /failed to fetch|networkerror|load failed|fetch failed/i.test(rawMessage);
 
   const code = String(
     payload?.code || (isNetworkErr ? "NETWORK_ERROR" : "")
   ).trim() || undefined;
 
-  const status = typeof payload?.status === "number" && payload.status > 0
+  const status = typeof payload?.status === "number" && Number.isFinite(payload.status) && payload.status > 0
     ? payload.status
     : fallback.status;
 
@@ -94,6 +100,13 @@ function ToastCard({
 }) {
   const [paused, setPaused] = useState(false);
   const [copied, setCopied] = useState(false);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (toast.type === "error" || paused) return;
@@ -117,7 +130,8 @@ function ToastCard({
     try {
       await navigator.clipboard.writeText(lines.join("\n"));
       setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = setTimeout(() => setCopied(false), 1800);
     } catch {
       // Clipboard API unavailable
     }

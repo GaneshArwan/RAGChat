@@ -1,4 +1,18 @@
-import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, drainResponse, encodePathSegment, formatTabularRowsBounded, parseCsv, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { assertReadOnlySelect, clampPositiveInt, ConnectorDocument, ConnectorPayload, drainResponse, encodePathSegment, encodePathSegments, formatTabularRowsBounded, parseCsv, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+
+function findPlainTextPart(payload: any, depth: number = 0): any {
+  if (!payload || typeof payload !== "object" || depth > 10) return null;
+  if (payload.mimeType === "text/plain" && payload.body?.data) {
+    return payload;
+  }
+  if (Array.isArray(payload.parts)) {
+    for (const part of payload.parts) {
+      const found = findPlainTextPart(part, depth + 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
 
 export async function fetchGmailConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const token = input.apiToken?.trim() || process.env.GMAIL_ACCESS_TOKEN || process.env.GOOGLE_DRIVE_ACCESS_TOKEN || "";
@@ -35,15 +49,14 @@ export async function fetchGmailConnector(input: ConnectorPayload): Promise<Conn
       continue;
     }
     const msg = await readResponseJsonBounded(msgRes, 2 * 1024 * 1024);
-    const hdrs: Array<{ name: string; value: string }> = msg?.payload?.headers || [];
-    const subject = hdrs.find(h => h.name === "Subject")?.value || "(No Subject)";
-    const from = hdrs.find(h => h.name === "From")?.value || "Unknown";
-    const date = hdrs.find(h => h.name === "Date")?.value || "";
+    const hdrs: Array<{ name: string; value: string }> = Array.isArray(msg?.payload?.headers) ? msg.payload.headers : [];
+    const subject = String(hdrs.find(h => h?.name === "Subject")?.value || "(No Subject)");
+    const from = String(hdrs.find(h => h?.name === "From")?.value || "Unknown");
+    const date = String(hdrs.find(h => h?.name === "Date")?.value || "");
 
-    let bodyText = msg?.snippet || "";
-    const parts = msg?.payload?.parts || [];
-    const plainPart = parts.find((p: any) => p.mimeType === "text/plain" && p.body?.data) || (msg?.payload?.body?.data ? msg.payload : null);
-    if (plainPart?.body?.data) {
+    let bodyText = typeof msg?.snippet === "string" ? msg.snippet : "";
+    const plainPart = findPlainTextPart(msg?.payload) || (typeof msg?.payload?.body?.data === "string" ? msg.payload : null);
+    if (typeof plainPart?.body?.data === "string") {
       bodyText = Buffer.from(plainPart.body.data.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
     }
 
@@ -76,7 +89,7 @@ export async function fetchGoogleSheetsConnector(input: ConnectorPayload): Promi
   const values: any[][] = Array.isArray(data?.values) ? data.values : [];
   if (values.length === 0) throw new Error("Spreadsheet range returned no rows");
 
-  const csv = values.map(row => row.map(cell => `"${String(cell ?? "").replace(/"/g, "\"\"")}"`).join(",")).join("\n");
+  const csv = values.map(row => (Array.isArray(row) ? row : []).map(cell => `"${String(cell ?? "").replace(/"/g, "\"\"")}"`).join(",")).join("\n");
   return [{
     sourceName: sanitizeConnectorSourceName(`gsheet_${spreadsheetId}.csv`),
     content: `# Google Sheet ${spreadsheetId} (${range})\n\n${parseCsv(csv)}`,
@@ -90,6 +103,7 @@ export async function fetchBigQueryConnector(input: ConnectorPayload): Promise<C
   const sql = assertReadOnlySelect(input.sqlQuery || "", undefined, { dialect: "bigquery" });
   if (!token || !projectId) throw new Error("BigQuery OAuth Token, GCP Project ID, and SELECT SQL are required");
 
+  const maxResults = clampPositiveInt(input.maxRows, 100, 500);
   const res = await safeFetch(
     `https://bigquery.googleapis.com/bigquery/v2/projects/${encodePathSegment(projectId, "BigQuery projectId")}/queries`,
     {
@@ -98,7 +112,7 @@ export async function fetchBigQueryConnector(input: ConnectorPayload): Promise<C
       body: JSON.stringify({
         query: sql,
         useLegacySql: false,
-        maxResults: Math.min(500, input.maxRows || 100),
+        maxResults,
       }),
     }
   );
@@ -108,7 +122,7 @@ export async function fetchBigQueryConnector(input: ConnectorPayload): Promise<C
   }
 
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
-  const rows: any[] = Array.isArray(data?.rows) ? data.rows.slice(0, Math.min(500, input.maxRows || 100)) : [];
+  const rows: any[] = Array.isArray(data?.rows) ? data.rows.slice(0, maxResults) : [];
   if (rows.length === 0) throw new Error("BigQuery query returned 0 rows");
 
   const formatted = formatTabularRowsBounded(rows, data?.schema?.fields, {
@@ -149,7 +163,10 @@ export async function fetchGcsConnector(input: ConnectorPayload): Promise<Connec
   for (const it of items) {
     let encodedObj: string;
     try {
-      encodedObj = encodePathSegment(String(it?.name || ""), "GCS object");
+      const objName = String(it?.name || "");
+      // Validate segments (rejects traversal/control chars) while encoding full key for GCS JSON API
+      encodePathSegments(objName, "GCS object");
+      encodedObj = encodeURIComponent(objName);
     } catch {
       continue;
     }

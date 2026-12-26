@@ -76,7 +76,7 @@ var (
 	phoneRe    = regexp.MustCompile(`(?:\+\d{1,3}[\s.-])?(?:\(\d{3}\)[\s.-]?|\b\d{3}[\s.-])\d{3}[\s.-]\d{4}\b`)
 	ssnRe      = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
 	ccRe       = regexp.MustCompile(`\b\d(?:[ -]?\d){12,15}\b`)
-	apiKeyRe   = regexp.MustCompile(`(sk-[a-zA-Z0-9_-]{20,})|(AIza[a-zA-Z0-9_-]{35})`)
+	apiKeyRe   = regexp.MustCompile(`(sk-[a-zA-Z0-9_-]{20,})|(AIza[a-zA-Z0-9_-]{35})|(gh[pousr]_[A-Za-z0-9]{20,})|(github_pat_[A-Za-z0-9_]{20,})|(AKIA[0-9A-Z]{16})|(xox[baprs]-[A-Za-z0-9-]{10,})`)
 	headingRe  = regexp.MustCompile(`(?m)^#{1,4}\s+(.+)$`)
 	tokenRe    = regexp.MustCompile(`[a-z0-9_-]+`)
 	stopTokens = map[string]bool{
@@ -173,7 +173,11 @@ func splitChunks(text, filename string, page int, fallbackSection string, chunkS
 					section = nextSec
 				}
 			}
-			header := fmt.Sprintf("[Document: %s | Page: %d | Section: %s]", filename, page, section)
+			safeFilename := sanitizeSection(filename)
+			if safeFilename == "" {
+				safeFilename = "document"
+			}
+			header := fmt.Sprintf("[Document: %s | Page: %d | Section: %s]", safeFilename, page, section)
 			chunks = append(chunks, ChunkOutput{
 				PageContent: fmt.Sprintf("%s\n%s", header, piece),
 				ChunkIndex:  idx,

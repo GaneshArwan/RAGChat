@@ -67,7 +67,12 @@ class StandardDriver implements IRedisClient {
   }
   async get<T>(key: string) {
     const val = await this.client.get(key);
-    return val ? JSON.parse(val) as T : null;
+    if (!val) return null;
+    try {
+      return JSON.parse(val) as T;
+    } catch {
+      return null;
+    }
   }
   async set(key: string, value: any, options?: { px: number }) {
     const str = JSON.stringify(value);
@@ -166,6 +171,7 @@ async function getRedisClient(config: AppConfig): Promise<IRedisClient | null> {
 }
 
 const localGeminiCacheRegistry = new Map<string, { resourceName: string, expiresAt: number }>();
+const inFlightGeminiCaches = new Map<string, Promise<string | null>>();
 
 function getContextHash(context: string, config: AppConfig): string {
   const keyHash = crypto.createHash("sha256").update(config.apiKey || "").digest("hex").slice(0, 16);
@@ -211,34 +217,51 @@ async function registerCachedResource(hash: string, resourceName: string, ttlMs:
   localGeminiCacheRegistry.set(hash, data);
 }
 
-export async function getOrCreateGeminiCache(context: string, config: AppConfig) {
+export async function getOrCreateGeminiCache(context: string, config: AppConfig): Promise<string | null> {
   if (config.provider !== "gemini" || !config.apiKey) return null;
   const hash = getContextHash(context, config);
-  const cached = await getCachedResource(hash, config);
-  if (cached) {
-    console.log(`[Cache] Gemini cache hit (Distributed) for hash: ${hash.substring(0, 8)}`);
-    return cached.resourceName;
+
+  const inFlight = inFlightGeminiCaches.get(hash);
+  if (inFlight) {
+    return inFlight;
   }
 
-  console.log(`[Cache] Gemini cache miss. Creating LIVE resource...`);
-  const cacheManager = new GoogleAICacheManager(config.apiKey);
-  try {
-    const cacheTtlSeconds = config.redisCacheTtl || 3600;
-    const cache = await cacheManager.create({
-      model: config.modelId,
-      contents: [{ role: "user", parts: [{ text: context }] }],
-      ttlSeconds: cacheTtlSeconds,
-    });
-    const resourceName = cache.name;
-    if (!resourceName) throw new Error("API returned an empty cache name");
-    console.log(`[Cache] Gemini cache created: ${resourceName} (TTL: ${cacheTtlSeconds}s)`);
-    await registerCachedResource(hash, resourceName, Math.max(1000, (cacheTtlSeconds - 60) * 1000), config);
-    return resourceName;
-  } catch (error: any) {
-    if (error.message?.includes("429")) console.warn("[Cache] Gemini Cache limit exceeded (Free Tier).");
-    else console.error("[Cache] Failed to create Gemini cache:", sanitizeLog(error.message || String(error)));
-    return null;
-  }
+  const creationPromise = (async (): Promise<string | null> => {
+    const cached = await getCachedResource(hash, config);
+    if (cached) {
+      console.log(`[Cache] Gemini cache hit (Distributed) for hash: ${hash.substring(0, 8)}`);
+      return cached.resourceName;
+    }
+
+    console.log(`[Cache] Gemini cache miss. Creating LIVE resource...`);
+    const cacheManager = new GoogleAICacheManager(config.apiKey!);
+    try {
+      const rawTtl = config.redisCacheTtl;
+      const cacheTtlSeconds =
+        typeof rawTtl === "number" && Number.isFinite(rawTtl) && rawTtl >= 60
+          ? Math.min(86400, Math.floor(rawTtl))
+          : 3600;
+      const cache = await cacheManager.create({
+        model: config.modelId,
+        contents: [{ role: "user", parts: [{ text: context }] }],
+        ttlSeconds: cacheTtlSeconds,
+      });
+      const resourceName = cache.name;
+      if (!resourceName) throw new Error("API returned an empty cache name");
+      console.log(`[Cache] Gemini cache created: ${resourceName} (TTL: ${cacheTtlSeconds}s)`);
+      await registerCachedResource(hash, resourceName, Math.max(1000, (cacheTtlSeconds - 60) * 1000), config);
+      return resourceName;
+    } catch (error: any) {
+      if (error.message?.includes("429")) console.warn("[Cache] Gemini Cache limit exceeded (Free Tier).");
+      else console.error("[Cache] Failed to create Gemini cache:", sanitizeLog(error.message || String(error)));
+      return null;
+    }
+  })().finally(() => {
+    inFlightGeminiCaches.delete(hash);
+  });
+
+  inFlightGeminiCaches.set(hash, creationPromise);
+  return creationPromise;
 }
 
 export async function wrapWithProviderCache(

@@ -1,15 +1,15 @@
 import mysql from "mysql2/promise";
 import { canUseServerEnvCreds } from "../config";
-import { assertReadOnlySelect, buildMysqlClientConfig, ConnectorDocument, ConnectorPayload, drainResponse, formatSqlRowsBounded, formatTabularRowsBounded, normalizeCleanBaseUrl, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { assertReadOnlySelect, buildMysqlClientConfig, clampPositiveInt, ConnectorDocument, ConnectorPayload, drainResponse, formatSqlRowsBounded, formatTabularRowsBounded, normalizeCleanBaseUrl, readResponseJsonBounded, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchMysqlConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const connStr = input.connectionString?.trim() || process.env.MYSQL_URL || "";
   if (!connStr) throw new Error("MySQL connection URL is required (UI or MYSQL_URL env)");
 
-  const parsed = new URL(connStr);
   const mysqlConfig = await buildMysqlClientConfig(connStr, Boolean(input.connectionString?.trim()));
+  const parsed = new URL(connStr);
 
-  const maxRows = Math.min(500, input.maxRows || 100);
+  const maxRows = clampPositiveInt(input.maxRows, 100, 500);
   const conn = await mysql.createConnection(mysqlConfig);
   conn.on("error", () => {});
   let shouldDestroy = false;
@@ -124,7 +124,7 @@ export async function fetchClickHouseConnector(input: ConnectorPayload): Promise
   const text = (await readResponseTextBounded(res, 2 * 1024 * 1024)).trim();
   if (!text) throw new Error("ClickHouse query returned 0 rows");
 
-  const lines = text.split(/\r?\n/).slice(0, input.maxRows || 200).map((line, i) => `Row ${i + 1}: ${line}`);
+  const lines = text.split(/\r?\n/).slice(0, clampPositiveInt(input.maxRows, 200, 500)).map((line, i) => `Row ${i + 1}: ${line}`);
   return [{
     sourceName: sanitizeConnectorSourceName("clickhouse_query.txt"),
     content: `# ClickHouse Query Result\nSQL: ${sql}\n\n${lines.join("\n")}`,
@@ -167,7 +167,7 @@ export async function fetchDatabricksConnector(input: ConnectorPayload): Promise
   }
 
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
-  const rows: any[] = Array.isArray(data?.result?.data_array) ? data.result.data_array.slice(0, input.maxRows || 100) : [];
+  const rows: any[] = Array.isArray(data?.result?.data_array) ? data.result.data_array.slice(0, clampPositiveInt(input.maxRows, 100, 500)) : [];
   if (rows.length === 0) throw new Error("Databricks SQL query returned 0 rows");
 
   const formatted = formatTabularRowsBounded(rows, data?.manifest?.schema?.columns);
@@ -185,7 +185,7 @@ export async function fetchTursoConnector(input: ConnectorPayload): Promise<Conn
   const token = input.apiToken?.trim() || (canUseServerEnvCreds(clientBase, envBase) ? process.env.TURSO_AUTH_TOKEN || "" : "");
   if (!rawUrl || !token) throw new Error("Turso Database URL and Auth Token are required");
 
-  const sql = assertReadOnlySelect(input.sqlQuery || "", "SELECT name, type FROM sqlite_master WHERE type='table' LIMIT 25");
+  const sql = assertReadOnlySelect(input.sqlQuery || "", "SELECT name, type FROM sqlite_master WHERE type='table' LIMIT 25", { dialect: "turso" });
   const res = await safeFetch(`${rawUrl}/v2/pipeline`, {
     method: "POST",
     headers: {
@@ -206,7 +206,7 @@ export async function fetchTursoConnector(input: ConnectorPayload): Promise<Conn
 
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
   const execResult = data?.results?.[0]?.response?.result;
-  const rows: any[] = Array.isArray(execResult?.rows) ? execResult.rows.slice(0, input.maxRows || 100) : [];
+  const rows: any[] = Array.isArray(execResult?.rows) ? execResult.rows.slice(0, clampPositiveInt(input.maxRows, 100, 500)) : [];
   if (rows.length === 0) throw new Error("Turso query returned 0 rows");
 
   const formatted = formatTabularRowsBounded(rows, execResult?.cols, {

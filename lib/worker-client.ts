@@ -24,7 +24,7 @@ export async function bm25ViaWorkerOrLocal(
   docs: Document[],
   limit = 15
 ): Promise<Document[]> {
-  if (docs.length === 0) return [];
+  if (docs.length === 0 || !Number.isFinite(limit) || limit <= 0) return [];
   const workerUrl = getWorkerBaseUrl();
   if (!workerUrl) {
     return bm25Search(query, docs, limit).map((r) => r.doc);
@@ -49,11 +49,12 @@ export async function bm25ViaWorkerOrLocal(
       throw new Error(`Worker HTTP ${res.status}`);
     }
 
-    const data = (await readResponseJsonBounded(res, 4 * 1024 * 1024)) as { hits?: Array<{ id: string; score: number }> };
-    if (!Array.isArray(data.hits)) throw new Error("Malformed worker BM25 response");
+    const data = (await readResponseJsonBounded(res, 4 * 1024 * 1024)) as { hits?: Array<{ id: string; score: number }> } | null;
+    if (!data || !Array.isArray(data.hits)) throw new Error("Malformed worker BM25 response");
 
     const matched: Document[] = [];
     for (const hit of data.hits) {
+      if (!hit || typeof hit !== "object") continue;
       const doc = idToDoc.get(String(hit.id));
       if (doc) matched.push(doc);
     }

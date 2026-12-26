@@ -42,10 +42,11 @@ export function computeRecallAtK(
     ? retrievedDocs.filter(d => d.filename === expectedFilename)
     : retrievedDocs;
   if (scopedDocs.length === 0) return 0;
-  if (expectedKeywords.length === 0) return 1;
+  const normalizedKeywords = expectedKeywords.map(kw => kw.trim().toLowerCase()).filter(Boolean);
+  if (normalizedKeywords.length === 0) return 1;
   const combined = scopedDocs.map(d => d.content.toLowerCase()).join(" ");
-  const matched = expectedKeywords.filter(kw => combined.includes(kw.toLowerCase())).length;
-  return Number((matched / expectedKeywords.length).toFixed(2));
+  const matched = normalizedKeywords.filter(kw => combined.includes(kw)).length;
+  return Number((matched / normalizedKeywords.length).toFixed(2));
 }
 
 export function computeMrr(
@@ -53,12 +54,13 @@ export function computeMrr(
   expectedKeywords: string[] = [],
   expectedFilename?: string
 ): number {
+  const normalizedKeywords = expectedKeywords.map(kw => kw.trim().toLowerCase()).filter(Boolean);
   for (let i = 0; i < retrievedDocs.length; i++) {
     const doc = retrievedDocs[i];
     const fileMatch = expectedFilename ? doc.filename === expectedFilename : true;
-    const kwMatch = expectedKeywords.length === 0
+    const kwMatch = normalizedKeywords.length === 0
       ? true
-      : expectedKeywords.some(kw => doc.content.toLowerCase().includes(kw.toLowerCase()));
+      : normalizedKeywords.some(kw => doc.content.toLowerCase().includes(kw));
     if (fileMatch && kwMatch) {
       return Number((1 / (i + 1)).toFixed(2));
     }

@@ -4,10 +4,12 @@ import { z } from "zod";
 import { Document } from "@langchain/core/documents";
 import { ConfigSchema } from "@/lib/config";
 import { rateLimit } from "@/lib/rate-limit";
-import { getClientIp, isSafeFilename, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
+import { classifyPublicError, formatZodIssues, getClientIp, isSafeFilename, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
 import { ConnectorPayloadSchema, usesServerConnectorEnv } from "@/lib/connectors/types";
 import { runConnector } from "@/lib/connectors/registry";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
+import { DocumentMetadataInput, DocumentMetadataInputSchema } from "@/lib/metadata";
+import { DocumentQualityReport } from "@/lib/document-quality";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { getEmbeddings } from "@/lib/embeddings";
 import { checkBearerAuth, clampWriteRoles, getFilenameAccessStatus, recordAuditEvent, shouldRecordAudit } from "@/lib/security";
@@ -22,10 +24,11 @@ const EnterpriseIngestSchema = z.object({
   allowedRoles: z.array(z.string().max(64)).max(20).optional(),
   connector: ConnectorPayloadSchema.optional(),
   documents: z.array(z.object({
-    filename: z.string().min(1).max(255),
-    content: z.string().min(1).max(500_000),
+    filename: z.string().min(1).max(255).refine(isSafeFilename, { message: "Invalid filename format" }),
+    content: z.string().min(1).max(500_000).refine(s => s.trim().length > 0, { message: "Document content cannot be empty" }),
     page: z.number().int().min(1).optional(),
     section: z.string().max(255).optional(),
+    metadata: DocumentMetadataInputSchema.optional(),
   })).max(50).optional(),
 }).refine(d => Boolean(d.connector || (d.documents && d.documents.length > 0)), {
   message: "Either connector or documents array is required",
@@ -78,7 +81,10 @@ export async function POST(req: Request) {
 
     const parsed = EnterpriseIngestSchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: "Invalid ingest payload", details: z.treeifyError(parsed.error) }, { status: 400 });
+      return NextResponse.json(
+        { error: "Invalid ingest payload", code: "VALIDATION_ERROR", details: formatZodIssues(parsed.error) },
+        { status: 400 }
+      );
     }
 
     const { config, allowedRoles, connector, documents } = parsed.data;
@@ -101,16 +107,19 @@ export async function POST(req: Request) {
     const allChunks: Document[] = [];
     const indexedFiles: string[] = [];
     const unchangedFiles: string[] = [];
+    const qualityReports: DocumentQualityReport[] = [];
+    const blockedFiles = new Set<string>();
     const pendingHashes: Array<{ filename: string; hash: string; storeKey?: string; hadExisting?: boolean }> = [];
     let totalRedactions = 0;
 
-    const groupedItems = new Map<string, { docs: Document[]; sourceType: string }>();
-    const queueItem = (filename: string, doc: Document, sourceType: string) => {
+    const groupedItems = new Map<string, { docs: Document[]; sourceType: string; metadataOverrides?: DocumentMetadataInput }>();
+    const queueItem = (filename: string, doc: Document, sourceType: string, metadataOverrides?: DocumentMetadataInput) => {
       const existing = groupedItems.get(filename);
       if (existing) {
         existing.docs.push(doc);
+        if (metadataOverrides && !existing.metadataOverrides) existing.metadataOverrides = metadataOverrides;
       } else {
-        groupedItems.set(filename, { docs: [doc], sourceType });
+        groupedItems.set(filename, { docs: [doc], sourceType, metadataOverrides });
       }
     };
 
@@ -124,7 +133,7 @@ export async function POST(req: Request) {
     if (documents) {
       for (const d of documents) {
         if (!isSafeFilename(d.filename)) continue;
-        queueItem(d.filename, new Document({ pageContent: d.content, metadata: { pageNumber: d.page || 1, section: d.section } }), "api");
+        queueItem(d.filename, new Document({ pageContent: d.content, metadata: { pageNumber: d.page || 1, section: d.section } }), "api", d.metadata);
       }
     }
 
@@ -139,24 +148,29 @@ export async function POST(req: Request) {
         Array.from(groupedItems.keys())
       );
       for (const [filename, group] of groupedItems.entries()) {
-        if (lockedProtected.has(filename)) continue;
+        if (lockedProtected.has(filename)) {
+          blockedFiles.add(filename);
+          continue;
+        }
         const delta = await checkDeltaHashDistributed(tenantId, filename, buildGroupDeltaContent(group.docs), adapter, {
           storeIndex: config.vectorStoreIndex,
           storeUrl: config.vectorStoreUrl,
           allowedRoles: roles,
           enablePiiRedaction: !!config.enablePiiRedaction,
           existsInStore: existingFiles ? existingFiles.has(filename) : undefined,
+          metadataOverrides: group.metadataOverrides,
         });
         if (!delta.changed) {
           unchangedFiles.push(filename);
           indexedFiles.push(filename);
           continue;
         }
-        const { chunks, redactions } = await chunkDocumentsWithContext(
+        const { chunks, redactions, quality } = await chunkDocumentsWithContext(
           group.docs,
           filename,
-          { tenantId, allowedRoles: roles, enablePiiRedaction: !!config.enablePiiRedaction, sourceType: group.sourceType, ingestVersion }
+          { tenantId, allowedRoles: roles, enablePiiRedaction: !!config.enablePiiRedaction, sourceType: group.sourceType, ingestVersion, metadataOverrides: group.metadataOverrides }
         );
+        qualityReports.push(quality);
         totalRedactions += redactions;
         if (chunks.length > 0) {
           if (allChunks.length + chunks.length > MAX_CHUNKS_PER_BATCH) {
@@ -169,6 +183,20 @@ export async function POST(req: Request) {
       }
 
       if (allChunks.length === 0 && unchangedFiles.length === 0) {
+        if (blockedFiles.size > 0) {
+          if (shouldRecordAudit(config.enableAuditLog, auth.authMode, true)) {
+            recordAuditEvent({
+              action: "ingest",
+              tenantId,
+              roles,
+              actorIp: ip,
+              vectorStore: adapter.provider,
+              details: { endpoint: "/api/v1/ingest", blocked: blockedFiles.size },
+              status: "blocked",
+            });
+          }
+          return NextResponse.json({ error: "Forbidden: role permissions blocked all documents in ingest" }, { status: 403 });
+        }
         return NextResponse.json({ error: "No valid chunks produced" }, { status: 400 });
       }
 
@@ -218,6 +246,7 @@ export async function POST(req: Request) {
         unchangedFiles,
         chunkCount: allChunks.length,
         redactions: totalRedactions,
+        qualityReports,
       }, { status: 207 });
     }
 
@@ -228,14 +257,18 @@ export async function POST(req: Request) {
       unchangedFiles,
       chunkCount: allChunks.length,
       redactions: totalRedactions,
+      qualityReports,
     });
   } catch (error: any) {
     if (error instanceof DistributedLockTimeoutError) {
-      return NextResponse.json({ error: error.message }, { status: 409 });
+      return NextResponse.json({ error: error.message, code: "LOCK_TIMEOUT", hint: "Wait a moment for the concurrent update to finish and retry." }, { status: 409 });
     }
     const msg = error?.message || "Enterprise ingest failed";
     console.error("[Enterprise Ingest] Error:", sanitizeLog(msg));
-    const isClientError = /required|invalid|must be|must use|must not|prohibited|disallowed|only read-only|unbalanced|blocked|unsupported|malformed/i.test(msg);
-    return NextResponse.json({ error: isClientError ? sanitizeLog(msg) : "Enterprise ingest failed" }, { status: isClientError ? 400 : 500 });
+    const classified = classifyPublicError(error, "Enterprise ingest failed");
+    return NextResponse.json(
+      { error: classified.error, code: classified.code, ...(classified.hint ? { hint: classified.hint } : {}) },
+      { status: classified.status }
+    );
   }
 }

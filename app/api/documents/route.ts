@@ -166,7 +166,11 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ error: "Invalid request JSON" }, { status: 400 });
     }
 
-    const { filename, config } = body || {};
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return NextResponse.json({ error: "Invalid request payload" }, { status: 400 });
+    }
+
+    const { filename, config } = body;
 
     if (!filename) {
       return NextResponse.json({ error: "Filename is required" }, { status: 400 });
@@ -174,6 +178,10 @@ export async function DELETE(req: Request) {
 
     if (!isSafeFilename(filename)) {
       return NextResponse.json({ error: "Invalid filename format" }, { status: 400 });
+    }
+
+    if (config !== undefined && (typeof config !== "object" || config === null || Array.isArray(config))) {
+      return NextResponse.json({ error: "Invalid configuration object" }, { status: 400 });
     }
 
     const parsedConfig = config && config.provider ? ConfigSchema.safeParse(config) : null;

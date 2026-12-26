@@ -18,6 +18,8 @@ services:
       AUDIT_LOG_FILE: /data/state/audit.jsonl
     volumes:
       - state_data:/data/state
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       qdrant:
         condition: service_healthy
@@ -35,6 +37,8 @@ services:
       - "8090"
     environment:
       PORT: "8090"
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8090/health"]
       interval: 15s

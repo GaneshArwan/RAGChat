@@ -97,6 +97,11 @@ export const ConnectorPayloadSchema = z.object({
 
 export type ConnectorPayload = z.infer<typeof ConnectorPayloadSchema>;
 
+export function clampPositiveInt(raw: number | undefined, fallback: number, max: number): number {
+  const n = typeof raw === "number" && Number.isFinite(raw) ? Math.floor(raw) : fallback;
+  return Math.max(1, Math.min(max, n));
+}
+
 /**
  * Returns true when running this connector would rely on server-side `.env` credentials or endpoints.
  */
@@ -271,11 +276,24 @@ function buildTlsOptions(rawHostname: string): Record<string, any> {
   return clean && net.isIP(clean) === 0 ? { servername: clean } : {};
 }
 
+function safeDecodeUriComponent(raw: string, label: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new Error(`Invalid ${label}`);
+  }
+}
+
 export async function buildPgClientConfig(
   connStr: string,
   isClientSupplied: boolean
 ): Promise<Record<string, any>> {
-  const parsed = new URL(connStr);
+  let parsed: URL;
+  try {
+    parsed = new URL(connStr);
+  } catch {
+    throw new Error("Invalid PostgreSQL URL");
+  }
   if (!["postgres:", "postgresql:"].includes(parsed.protocol)) {
     throw new Error("Invalid PostgreSQL URL protocol");
   }
@@ -287,12 +305,13 @@ export async function buildPgClientConfig(
   }
   const sslMode = (parsed.searchParams.get("sslmode") || "").toLowerCase();
   const useSsl = ["require", "verify-ca", "verify-full"].includes(sslMode) || parsed.searchParams.get("ssl") === "true";
+  const rawDb = parsed.pathname.replace(/^\/+/, "");
   return {
     host,
     port: parsed.port ? parseInt(parsed.port, 10) : 5432,
-    user: parsed.username ? decodeURIComponent(parsed.username) : undefined,
-    password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
-    database: parsed.pathname.replace(/^\//, "") || undefined,
+    user: parsed.username ? safeDecodeUriComponent(parsed.username, "PostgreSQL username") : undefined,
+    password: parsed.password ? safeDecodeUriComponent(parsed.password, "PostgreSQL password") : undefined,
+    database: rawDb ? safeDecodeUriComponent(rawDb, "PostgreSQL database name") : undefined,
     ssl: useSsl ? buildTlsOptions(parsed.hostname) : undefined,
     connectionTimeoutMillis: 8000,
     query_timeout: 10000,
@@ -303,19 +322,17 @@ export async function buildMysqlClientConfig(
   connStr: string,
   isClientSupplied: boolean
 ): Promise<Record<string, any>> {
-  const parsed = new URL(connStr);
+  let parsed: URL;
+  try {
+    parsed = new URL(connStr);
+  } catch {
+    throw new Error("Invalid MySQL URL");
+  }
   if (!["mysql:", "mysql2:"].includes(parsed.protocol)) {
     throw new Error("Invalid MySQL URL protocol");
   }
   const rawDb = parsed.pathname.replace(/^\/+/, "");
-  let dbName: string | undefined;
-  if (rawDb) {
-    try {
-      dbName = decodeURIComponent(rawDb);
-    } catch {
-      throw new Error("Invalid MySQL database name");
-    }
-  }
+  const dbName = rawDb ? safeDecodeUriComponent(rawDb, "MySQL database name") : undefined;
   if (dbName && ["mysql", "information_schema", "performance_schema", "sys"].includes(dbName.trim().toLowerCase())) {
     throw new Error("Disallowed MySQL system database");
   }
@@ -330,8 +347,8 @@ export async function buildMysqlClientConfig(
   return {
     host,
     port: parsed.port ? parseInt(parsed.port, 10) : 3306,
-    user: parsed.username ? decodeURIComponent(parsed.username) : undefined,
-    password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
+    user: parsed.username ? safeDecodeUriComponent(parsed.username, "MySQL username") : undefined,
+    password: parsed.password ? safeDecodeUriComponent(parsed.password, "MySQL password") : undefined,
     database: dbName || undefined,
     multipleStatements: false,
     ssl: useSsl ? buildTlsOptions(parsed.hostname) : undefined,
@@ -343,7 +360,12 @@ export async function buildRedisClientOptions(
   connStr: string,
   isClientSupplied: boolean
 ): Promise<Record<string, any>> {
-  const parsed = new URL(connStr);
+  let parsed: URL;
+  try {
+    parsed = new URL(connStr);
+  } catch {
+    throw new Error("Invalid Redis URL");
+  }
   if (!["redis:", "rediss:"].includes(parsed.protocol)) {
     throw new Error("Invalid Redis URL protocol");
   }
@@ -358,8 +380,8 @@ export async function buildRedisClientOptions(
   return {
     host,
     port: parsed.port ? parseInt(parsed.port, 10) : 6379,
-    username: parsed.username ? decodeURIComponent(parsed.username) : undefined,
-    password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
+    username: parsed.username ? safeDecodeUriComponent(parsed.username, "Redis username") : undefined,
+    password: parsed.password ? safeDecodeUriComponent(parsed.password, "Redis password") : undefined,
     db: dbNum,
     tls: parsed.protocol === "rediss:" ? buildTlsOptions(parsed.hostname) : undefined,
   };
@@ -393,6 +415,9 @@ async function assertSafeTargetUrl(targetUrl: string): Promise<void> {
   const parsed = new URL(targetUrl);
   if (!["http:", "https:"].includes(parsed.protocol)) {
     throw new Error("Only HTTP/HTTPS targets are permitted");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Blocked URL with embedded credentials");
   }
   await assertSafeHostDns(parsed.hostname);
 }
@@ -784,7 +809,13 @@ export function parseCsv(text: string): string {
 
 export function encodePathSegment(segment: string, label: string = "path segment"): string {
   const trimmed = segment.trim();
-  if (!trimmed || trimmed === "." || trimmed === ".." || /[\r\n\0]/.test(trimmed)) {
+  if (
+    !trimmed ||
+    trimmed === "." ||
+    trimmed === ".." ||
+    /[\r\n\0]/.test(trimmed) ||
+    trimmed.split(/[\/\\]/).some((part) => part === "." || part === "..")
+  ) {
     throw new Error(`Invalid ${label}`);
   }
   return encodeURIComponent(trimmed);

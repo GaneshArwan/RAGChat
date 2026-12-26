@@ -51,11 +51,12 @@ export async function fetchJiraConnector(input: ConnectorPayload): Promise<Conne
   const docs: ConnectorDocument[] = [];
 
   for (const issue of issues) {
+    if (!issue || typeof issue !== "object") continue;
     const f = issue.fields || {};
     const desc = extractAdfText(f.description);
-    const comments = (f.comment?.comments || [])
+    const comments = (Array.isArray(f.comment?.comments) ? f.comment.comments : [])
       .slice(-5)
-      .map((c: any) => `- ${c.author?.displayName || "User"}: ${extractAdfText(c.body)}`)
+      .map((c: any) => `- ${c?.author?.displayName || "User"}: ${extractAdfText(c?.body)}`)
       .join("\n");
 
     const content = [
@@ -94,7 +95,7 @@ export async function fetchAsanaConnector(input: ConnectorPayload): Promise<Conn
   }
 
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
-  const tasks = Array.isArray(data?.data) ? data.data : [];
+  const tasks = (Array.isArray(data?.data) ? data.data : []).filter((t: any) => Boolean(t) && typeof t === "object");
   if (tasks.length === 0) throw new Error("No tasks found in Asana project");
 
   const lines = tasks.map((t: any) => {
@@ -140,12 +141,12 @@ export async function fetchLinearConnector(input: ConnectorPayload): Promise<Con
   }
 
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
-  const nodes = data?.data?.issues?.nodes || [];
+  const nodes = (Array.isArray(data?.data?.issues?.nodes) ? data.data.issues.nodes : []).filter((iss: any) => Boolean(iss) && typeof iss === "object");
   if (nodes.length === 0) throw new Error("No Linear issues found");
 
   return nodes.map((iss: any) => {
-    const comments = (iss.comments?.nodes || [])
-      .map((c: any) => `- ${c.user?.name || "Member"}: ${c.body || ""}`)
+    const comments = (Array.isArray(iss?.comments?.nodes) ? iss.comments.nodes : [])
+      .map((c: any) => `- ${c?.user?.name || "Member"}: ${c?.body || ""}`)
       .join("\n");
     return {
       sourceName: sanitizeConnectorSourceName(`linear_${iss.identifier}.md`),
@@ -184,7 +185,7 @@ export async function fetchSlackConnector(input: ConnectorPayload): Promise<Conn
   const formatted = messages
     .slice()
     .reverse()
-    .filter((m: any) => typeof m.text === "string" && m.text.trim())
+    .filter((m: any) => Boolean(m) && typeof m.text === "string" && m.text.trim())
     .map((m: any) => {
       const parsedTs = m.ts !== undefined && m.ts !== null ? Number.parseFloat(String(m.ts)) : Number.NaN;
       const dt = Number.isFinite(parsedTs) ? new Date(parsedTs * 1000) : null;

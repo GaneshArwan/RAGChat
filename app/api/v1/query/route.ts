@@ -4,16 +4,18 @@ import { generateText } from "ai";
 import { ConfigSchema } from "@/lib/config";
 import { getModelProvider } from "@/lib/models";
 import { rateLimit } from "@/lib/rate-limit";
-import { getClientIp, isSafeFilename, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
+import { classifyPublicError, formatZodIssues, getClientIp, isSafeFilename, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { executeRetrievalPipeline, formatNumberedContext } from "@/lib/rag-pipeline";
+import { MetadataFilterSchema } from "@/lib/metadata";
 import { checkBearerAuth, computeGroundedness, recordAuditEvent, redactPii, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
 
 const EnterpriseQuerySchema = z.object({
-  query: z.string().min(1).max(8000),
+  query: z.string().trim().min(1).max(8000),
   activeFilenames: z.array(z.string().max(255)).max(200).optional(),
   config: ConfigSchema,
+  metadataFilter: MetadataFilterSchema.optional(),
 });
 
 export async function POST(req: Request) {
@@ -63,10 +65,13 @@ export async function POST(req: Request) {
 
     const parsed = EnterpriseQuerySchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: "Invalid request format", details: z.treeifyError(parsed.error) }, { status: 400 });
+      return NextResponse.json(
+        { error: "Invalid request format", code: "VALIDATION_ERROR", details: formatZodIssues(parsed.error) },
+        { status: 400 }
+      );
     }
 
-    const { query: rawQuery, config, activeFilenames } = parsed.data;
+    const { query: rawQuery, config, activeFilenames, metadataFilter } = parsed.data;
     const auth = resolveAuthContext(req, config.tenantId, config.userRoles);
     if (!auth) {
       return NextResponse.json({ error: "Unauthorized: invalid JWT" }, { status: 401 });
@@ -79,7 +84,7 @@ export async function POST(req: Request) {
     const accessibleDocs = await adapter.listDocuments(tenantId, userRoles);
     const accessibleSet = new Set(accessibleDocs);
     const filenames = activeFilenames && activeFilenames.length > 0
-      ? activeFilenames.filter(f => isSafeFilename(f) && accessibleSet.has(f))
+      ? Array.from(new Set(activeFilenames.filter(f => isSafeFilename(f) && accessibleSet.has(f))))
       : accessibleDocs;
 
     if (filenames.length === 0) {
@@ -108,6 +113,7 @@ export async function POST(req: Request) {
       config,
       rerankKey,
       rerankBaseUrl,
+      metadataFilter,
     });
 
     const contextDocs = retrieval.docs;
@@ -130,6 +136,10 @@ export async function POST(req: Request) {
       filename: doc.metadata?.filename || "unknown",
       page: doc.metadata?.page || "N/A",
       section: doc.metadata?.section,
+      headingPath: doc.metadata?.headingPath,
+      docType: doc.metadata?.docType,
+      publishedAt: doc.metadata?.publishedAt,
+      qualityGrade: doc.metadata?.qualityGrade,
       content: doc.pageContent,
     }));
 
@@ -144,6 +154,11 @@ export async function POST(req: Request) {
       reranked: retrieval.reranked,
       hops: retrieval.hops,
       subQueries: retrieval.subQueries,
+      queryIntent: retrieval.queryIntent,
+      parentExpansions: retrieval.parentExpansions,
+      crossRefHits: retrieval.crossRefHits,
+      metadataFilteredOut: retrieval.metadataFilteredOut,
+      avgQualityScore: retrieval.avgQualityScore,
       trace: retrieval.trace,
       finalCount: contextDocs.length,
     };
@@ -182,7 +197,10 @@ export async function POST(req: Request) {
   } catch (error: any) {
     const msg = error?.message || "Enterprise query failed";
     console.error("[Enterprise Query] Error:", sanitizeLog(msg));
-    const isClientError = /required|invalid|must be|must use|must not|prohibited|disallowed|blocked|unsupported|malformed|dedicated embedding/i.test(msg);
-    return NextResponse.json({ error: isClientError ? sanitizeLog(msg) : "Enterprise query failed" }, { status: isClientError ? 400 : 500 });
+    const classified = classifyPublicError(error, "Enterprise query failed");
+    return NextResponse.json(
+      { error: classified.error, code: classified.code, ...(classified.hint ? { hint: classified.hint } : {}) },
+      { status: classified.status }
+    );
   }
 }

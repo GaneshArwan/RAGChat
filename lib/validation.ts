@@ -9,14 +9,18 @@ export { validateSafeUrl, isSafeHost };
 export function sanitizeLog(msg: string): string {
   if (!msg) return msg;
   const bounded = msg.length > 8192 ? msg.slice(0, 8192) : msg;
-  // Redact API keys: match common API key patterns (e.g. sk-..., AIza...)
-  let sanitized = bounded.replace(/(sk-[a-zA-Z0-9_-]{20,})|(AIza[a-zA-Z0-9_-]{35})/g, "[REDACTED_KEY]");
+  // Redact common API keys / tokens (OpenAI, Google, GitHub, AWS, Slack)
+  let sanitized = bounded.replace(
+    /(sk-[a-zA-Z0-9_-]{20,})|(AIza[a-zA-Z0-9_-]{35})|(gh[pousr]_[a-zA-Z0-9]{20,})|(github_pat_[a-zA-Z0-9_]{20,})|(\bAKIA[0-9A-Z]{16}\b)|(\bxox[baprs]-[a-zA-Z0-9-]{10,}\b)/g,
+    "[REDACTED_KEY]"
+  );
   if (sanitized.includes("@")) {
     // Redact Redis/DB passwords in connection strings: e.g. redis://:password@host or redis://user:password@host
     sanitized = sanitized.replace(/(rediss?|mongodb(?:\+srv)?|postgres(?:ql)?|mysql2?):\/\/([^:@\s]*):([^@\s]+)@/g, "$1://$2:[REDACTED_PASSWORD]@");
     sanitized = sanitized.replace(/:[^:/\s@]+@/g, ":[REDACTED_PASSWORD]@");
   }
-  return sanitized;
+  // Prevent CRLF log injection while preserving single-line readability
+  return sanitized.replace(/[\r\n]+/g, " ");
 }
 
 export class PayloadTooLargeError extends Error {
@@ -245,6 +249,15 @@ export function formatZodIssues(
   });
 }
 
+export function hasInternalNetworkOrFsLeak(text: string): boolean {
+  return (
+    /\b(?:ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ECONNRESET|EAI_AGAIN|ENETUNREACH|ENOENT|EACCES|EPERM|EISDIR|ENOSPC)\b/i.test(text) ||
+    /\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/.test(text) ||
+    /[a-zA-Z]:\\[^\s]+/.test(text) ||
+    /(?:^|[\s'"])\/(?:etc|var|usr|home|Users|root|tmp|opt|proc|sys)\/[^\s'"]+/.test(text)
+  );
+}
+
 export function classifyPublicError(err: unknown, fallback: string): PublicErrorPayload {
   const anyErr = err as any;
   const rawMsg = sanitizeLog(String(anyErr?.message || (typeof err === "string" ? err : "") || "")).trim();
@@ -350,20 +363,37 @@ export function classifyPublicError(err: unknown, fallback: string): PublicError
     };
   }
 
+  if (
+    ["ECONNREFUSED", "ENOTFOUND", "EHOSTUNREACH", "ECONNRESET", "EAI_AGAIN", "ENETUNREACH", "UND_ERR_SOCKET", "ENOENT", "EACCES", "EPERM", "EISDIR", "ENOTDIR", "EMFILE", "ENOSPC"].includes(errCode) ||
+    /\b(?:ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ECONNRESET|EAI_AGAIN|ENETUNREACH|ENOENT|EACCES|EPERM|EISDIR|ENOSPC)\b/i.test(combined)
+  ) {
+    return {
+      status: 500,
+      code: "INTERNAL_ERROR",
+      error: fallback,
+      hint: "Check the server terminal logs for full diagnostic details.",
+    };
+  }
+
+  const safeRawMsg = !hasInternalNetworkOrFsLeak(rawMsg) ? rawMsg.slice(0, 240) : "";
+
   if (/docx|zip64|zip|corrupt.*archive|exceeds safety limit|unsupported.*compression|pdf/i.test(rawMsg)) {
     return {
       status: 400,
       code: "FILE_PARSE_ERROR",
-      error: rawMsg || fallback,
+      error: safeRawMsg || fallback,
       hint: "Verify the file is a valid, uncorrupted document within allowed size limits.",
     };
   }
 
-  if (/required|invalid|must be|must use|must not|prohibited|disallowed|only read-only|unbalanced|blocked|unsupported|malformed|dedicated embedding|exceeds .* limit|currently locked|lock unavailable|no valid|returned 0 rows|empty response|no readable|no redis keys|queue capacity/i.test(rawMsg)) {
+  if (
+    safeRawMsg &&
+    /required|invalid|must be|must use|must not|prohibited|disallowed|only read-only|unbalanced|blocked|unsupported|malformed|dedicated embedding|exceeds .* limit|currently locked|lock unavailable|stale version cleanup failed|no valid|returned 0 rows|empty response|no readable|no redis keys|queue capacity/i.test(safeRawMsg)
+  ) {
     return {
       status: 400,
       code: "VALIDATION_ERROR",
-      error: rawMsg,
+      error: safeRawMsg,
     };
   }
 

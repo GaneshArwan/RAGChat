@@ -1,14 +1,14 @@
 import { Client } from "pg";
-import { assertReadOnlySelect, assertSafePgTableTarget, buildPgClientConfig, closePgClientBounded, ConnectorDocument, ConnectorPayload, formatSqlRowsBounded, rollbackPgClientBounded, sanitizeConnectorSourceName } from "./types";
+import { assertReadOnlySelect, assertSafePgTableTarget, buildPgClientConfig, clampPositiveInt, closePgClientBounded, ConnectorDocument, ConnectorPayload, formatSqlRowsBounded, rollbackPgClientBounded, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchPostgresConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const connStr = input.connectionString?.trim() || process.env.POSTGRES_URL || "";
   if (!connStr) throw new Error("PostgreSQL connection string is required (UI or POSTGRES_URL env)");
 
-  const parsed = new URL(connStr);
   const clientConfig = await buildPgClientConfig(connStr, Boolean(input.connectionString?.trim()));
+  const parsed = new URL(connStr);
 
-  const maxRows = Math.min(500, input.maxRows || 100);
+  const maxRows = clampPositiveInt(input.maxRows, 100, 500);
   const client = new Client(clientConfig);
   client.on("error", () => {});
 

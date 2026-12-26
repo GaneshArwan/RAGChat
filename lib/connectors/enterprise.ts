@@ -1,5 +1,5 @@
 import { canUseServerEnvCreds } from "../config";
-import { assertReadOnlySelect, ConnectorDocument, ConnectorPayload, drainResponse, formatTabularRowsBounded, htmlToText, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { assertReadOnlySelect, clampPositiveInt, ConnectorDocument, ConnectorPayload, drainResponse, formatTabularRowsBounded, htmlToText, normalizeCleanBaseUrl, readResponseJsonBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 export async function fetchSalesforceConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const envBase = process.env.SALESFORCE_INSTANCE_URL || "";
@@ -7,7 +7,7 @@ export async function fetchSalesforceConnector(input: ConnectorPayload): Promise
   const token = input.apiToken?.trim() || (canUseServerEnvCreds(input.baseUrl, envBase) ? process.env.SALESFORCE_ACCESS_TOKEN || "" : "");
   if (!baseUrl || !token) throw new Error("Salesforce Instance URL and Access Token are required");
 
-  const soql = assertReadOnlySelect(input.sqlQuery || "", "SELECT Id, Name, Industry, Description FROM Account LIMIT 25");
+  const soql = assertReadOnlySelect(input.sqlQuery || "", "SELECT Id, Name, Industry, Description FROM Account LIMIT 25", { dialect: "soql" });
   const res = await safeFetch(
     `${baseUrl}/services/data/v61.0/query/?q=${encodeURIComponent(soql)}`,
     { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } }
@@ -50,7 +50,8 @@ export async function fetchZendeskConnector(input: ConnectorPayload): Promise<Co
   const artRes = await safeFetch(`${baseUrl}/api/v2/help_center/articles.json?per_page=20`, { headers });
   if (artRes.ok) {
     const artData = await readResponseJsonBounded(artRes, 2 * 1024 * 1024);
-    for (const art of artData?.articles || []) {
+    for (const art of Array.isArray(artData?.articles) ? artData.articles : []) {
+      if (!art || typeof art !== "object") continue;
       const text = htmlToText(art.body || "");
       if (!text) continue;
       docs.push({
@@ -66,7 +67,8 @@ export async function fetchZendeskConnector(input: ConnectorPayload): Promise<Co
   const tickRes = await safeFetch(`${baseUrl}/api/v2/tickets.json?per_page=20`, { headers });
   if (tickRes.ok) {
     const tickData = await readResponseJsonBounded(tickRes, 2 * 1024 * 1024);
-    for (const t of tickData?.tickets || []) {
+    for (const t of Array.isArray(tickData?.tickets) ? tickData.tickets : []) {
+      if (!t || typeof t !== "object") continue;
       docs.push({
         sourceName: sanitizeConnectorSourceName(`zendesk_ticket_${t.id}.md`),
         content: `# Ticket #${t.id}: ${t.subject || ""}\nStatus: ${t.status} | Priority: ${t.priority || "normal"}\n\n${t.description || ""}`,
@@ -98,7 +100,7 @@ export async function fetchHubSpotConnector(input: ConnectorPayload): Promise<Co
     throw new Error(`HubSpot API failed (${res.status})`);
   }
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
-  const items = Array.isArray(data?.results) ? data.results : [];
+  const items = (Array.isArray(data?.results) ? data.results : []).filter((it: any) => Boolean(it) && typeof it === "object");
   if (items.length === 0) throw new Error(`No HubSpot ${target} found`);
 
   const content = items
@@ -133,7 +135,7 @@ export async function fetchSnowflakeConnector(input: ConnectorPayload): Promise<
     throw new Error(`Snowflake SQL API failed (${res.status})`);
   }
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
-  const rows: any[] = Array.isArray(data?.data) ? data.data.slice(0, input.maxRows || 100) : [];
+  const rows: any[] = Array.isArray(data?.data) ? data.data.slice(0, clampPositiveInt(input.maxRows, 100, 500)) : [];
   if (rows.length === 0) throw new Error("Snowflake query returned 0 rows");
 
   const formatted = formatTabularRowsBounded(rows, data?.resultSetMetaData?.rowType);
@@ -159,7 +161,7 @@ export async function fetchMongoDbConnector(input: ConnectorPayload): Promise<Co
       dataSource: input.teamId?.trim() || "Cluster0",
       database,
       collection,
-      limit: Math.min(200, input.maxRows || 50),
+      limit: clampPositiveInt(input.maxRows, 50, 200),
     }),
   });
   if (!res.ok) {

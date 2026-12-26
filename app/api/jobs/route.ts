@@ -4,7 +4,7 @@ import { z } from "zod";
 import { Document } from "@langchain/core/documents";
 import { ConfigSchema } from "@/lib/config";
 import { rateLimit } from "@/lib/rate-limit";
-import { getClientIp, isSafeFilename, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
+import { formatZodIssues, getClientIp, isSafeFilename, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
 import { ConnectorPayloadSchema, usesServerConnectorEnv } from "@/lib/connectors/types";
 import { runConnector } from "@/lib/connectors/registry";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
@@ -22,8 +22,8 @@ const JobCreateSchema = z.object({
   allowedRoles: z.array(z.string().max(64)).max(20).optional(),
   connector: ConnectorPayloadSchema.optional(),
   documents: z.array(z.object({
-    filename: z.string().min(1).max(255),
-    content: z.string().min(1).max(500_000),
+    filename: z.string().min(1).max(255).refine(isSafeFilename, { message: "Invalid filename format" }),
+    content: z.string().min(1).max(500_000).refine(s => s.trim().length > 0, { message: "Document content cannot be empty" }),
     page: z.number().int().min(1).optional(),
     section: z.string().max(255).optional(),
   })).max(50).optional(),
@@ -101,7 +101,10 @@ export async function POST(req: Request) {
 
     const parsed = JobCreateSchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: "Invalid job payload", details: z.treeifyError(parsed.error) }, { status: 400 });
+      return NextResponse.json(
+        { error: "Invalid job payload", code: "VALIDATION_ERROR", details: formatZodIssues(parsed.error) },
+        { status: 400 }
+      );
     }
 
     const { config, allowedRoles, connector, documents } = parsed.data;
@@ -144,6 +147,7 @@ export async function POST(req: Request) {
       const allChunks: Document[] = [];
       const indexedFiles: string[] = [];
       const skippedUnchanged: string[] = [];
+      const blockedFiles: string[] = [];
       const pendingHashes: Array<{ filename: string; hash: string; storeKey?: string; hadExisting?: boolean }> = [];
       let totalRedactions = 0;
 
@@ -183,7 +187,10 @@ export async function POST(req: Request) {
             Array.from(groupedItems.keys())
           );
           for (const [filename, group] of groupedItems.entries()) {
-            if (lockedProtected.has(filename)) continue;
+            if (lockedProtected.has(filename)) {
+              blockedFiles.push(filename);
+              continue;
+            }
             const delta = await checkDeltaHashDistributed(tenantId, filename, buildGroupDeltaContent(group.docs), adapter, {
               storeIndex: config.vectorStoreIndex,
               storeUrl: config.vectorStoreUrl,
@@ -236,6 +243,10 @@ export async function POST(req: Request) {
           }
         });
 
+        if (groupedItems.size > 0 && blockedFiles.length === groupedItems.size) {
+          throw new Error("Forbidden: role permissions blocked all documents in job");
+        }
+
         if (shouldRecordAudit(config.enableAuditLog, auth.authMode)) {
           recordAuditEvent({
             action: "ingest",
@@ -243,13 +254,21 @@ export async function POST(req: Request) {
             roles,
             actorIp: ip,
             vectorStore: adapter.provider,
-            details: { source: sourceLabel, asyncJob: true, files: indexedFiles.length, unchanged: skippedUnchanged.length, chunks: allChunks.length },
+            details: {
+              source: sourceLabel,
+              asyncJob: true,
+              files: indexedFiles.length,
+              unchanged: skippedUnchanged.length,
+              ...(blockedFiles.length > 0 ? { blocked: blockedFiles.length } : {}),
+              chunks: allChunks.length,
+            },
             status: "success",
           });
         }
 
         return { indexedFiles, skippedUnchanged, chunkCount: allChunks.length, redactions: totalRedactions };
       } catch (jobErr: any) {
+        const allBlocked = groupedItems.size > 0 && blockedFiles.length === groupedItems.size;
         if (shouldRecordAudit(config.enableAuditLog, auth.authMode)) {
           recordAuditEvent({
             action: "ingest",
@@ -257,8 +276,13 @@ export async function POST(req: Request) {
             roles,
             actorIp: ip,
             vectorStore: adapter.provider,
-            details: { source: sourceLabel, asyncJob: true, error: sanitizeLog(jobErr?.message || "Job failed") },
-            status: "error",
+            details: {
+              source: sourceLabel,
+              asyncJob: true,
+              ...(blockedFiles.length > 0 ? { blocked: blockedFiles.length } : {}),
+              error: sanitizeLog(jobErr?.message || "Job failed"),
+            },
+            status: allBlocked ? "blocked" : "error",
           });
         }
         throw jobErr;

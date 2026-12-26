@@ -7,7 +7,7 @@ function getLocalChromaConfig() {
   const raw = (process.env.CHROMA_URL || "http://localhost:8000").trim();
   try {
     const parsed = new URL(raw);
-    const host = parsed.hostname.toLowerCase();
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
     if (host !== "localhost" && host !== "127.0.0.1" && host !== "::1") {
       return { local: false, url: raw, port: 8000 };
     }
@@ -56,6 +56,7 @@ async function isPortFree(port) {
 async function findFreePort(startPort, maxTries = 50) {
   for (let offset = 0; offset < maxTries; offset++) {
     const candidate = startPort + offset;
+    if (candidate > 65535) break;
     if (await isPortFree(candidate)) {
       return candidate;
     }
@@ -135,7 +136,11 @@ async function main() {
   const nextArgs = ["dev"];
   let nextDistDir = "";
   if (!hasExplicitPortArg(extraArgs)) {
-    const preferredNextPort = Number(process.env.PORT) || 3000;
+    const parsedEnvPort = Number(process.env.PORT);
+    const preferredNextPort =
+      Number.isInteger(parsedEnvPort) && parsedEnvPort >= 1 && parsedEnvPort <= 65535
+        ? parsedEnvPort
+        : 3000;
     const nextPort = await findFreePort(preferredNextPort);
     if (nextPort !== preferredNextPort) {
       nextDistDir = `.next-dev-${nextPort}`;
@@ -166,6 +171,10 @@ async function main() {
 
   process.on("SIGINT", () => cleanup(0));
   process.on("SIGTERM", () => cleanup(0));
+  nextChild.once("error", (err) => {
+    console.error("[dev] Failed to start Next.js:", err.message);
+    cleanup(1);
+  });
   nextChild.once("exit", (code) => cleanup(code ?? 0));
 }
 

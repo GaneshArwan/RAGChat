@@ -125,16 +125,18 @@ class ChromaAdapter implements IVectorStoreAdapter {
     tenantId: string,
     userRoles: string[]
   ): Promise<Array<[Document, number]>> {
+    if (filenames.length === 0 || !Number.isFinite(k) || k <= 0) return [];
+    const safeK = Math.floor(k);
     const store = await this.getStore(false, tenantId);
     const whereFilter: any =
       tenantId !== "default"
         ? { $and: [{ filename: { $in: filenames } }, { tenantId: { $eq: tenantId } }] }
         : { filename: { $in: filenames } };
-    const fetchK = tenantId === "default" ? Math.min(100, k * 4) : Math.min(50, k * 2);
+    const fetchK = tenantId === "default" ? Math.min(100, safeK * 4) : Math.min(50, safeK * 2);
     const results = await store.similaritySearchWithScore(query, fetchK, whereFilter);
     return results
       .filter(([doc]) => hasDocumentAccess(doc.metadata, tenantId, userRoles))
-      .slice(0, k);
+      .slice(0, safeK);
   }
 
   async getAllByFilenames(
@@ -143,6 +145,8 @@ class ChromaAdapter implements IVectorStoreAdapter {
     userRoles: string[],
     limit: number = 2000
   ): Promise<Document[]> {
+    if (filenames.length === 0 || !Number.isFinite(limit) || limit <= 0) return [];
+    const safeLimit = Math.floor(limit);
     const url = getChromaUrl();
     const client = getChromaClient(url);
     let collection;
@@ -157,7 +161,7 @@ class ChromaAdapter implements IVectorStoreAdapter {
         : { filename: { $in: filenames } };
     const response = await collection.get({
       where: whereFilter,
-      limit,
+      limit: safeLimit,
     });
     const docs: Document[] = (response.ids || []).map((_id: string, i: number) => ({
       pageContent: response.documents[i] || "",
@@ -285,8 +289,17 @@ function assertValidEmbeddingVectors(vectors: unknown, expectedCount: number): n
     if (!Array.isArray(v) || v.length !== dim) {
       throw new Error("Embedding provider returned inconsistent vector dimensions");
     }
+    for (const c of v) {
+      if (typeof c !== "number" || !Number.isFinite(c)) {
+        throw new Error("Embedding provider returned non-finite vector values");
+      }
+    }
   }
   return vectors as number[][];
+}
+
+function assertValidQueryVector(vector: unknown): number[] {
+  return assertValidEmbeddingVectors([vector], 1)[0];
 }
 
 const qdrantIndexedCollections = new Set<string>();
@@ -323,21 +336,37 @@ export function sanitizePgText(str: string): string {
   return toWellFormedUnicode(str);
 }
 
-function stripPgNullsDeep(val: unknown): unknown {
+function stripPgNullsDeep(val: unknown, depth: number = 0, seen: WeakSet<object> = new WeakSet()): unknown {
+  if (depth > 32) return "[MaxDepth]";
   if (typeof val === "string") {
     return toWellFormedUnicode(val);
   }
-  if (Array.isArray(val)) {
-    return val.map(stripPgNullsDeep);
+  if (typeof val === "bigint") {
+    return val.toString();
   }
-  if (val && typeof val === "object" && !(val instanceof Date)) {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(val)) {
-      if (v !== undefined) {
-        out[toWellFormedUnicode(k)] = stripPgNullsDeep(v);
-      }
+  if (val && typeof val === "object") {
+    if (seen.has(val)) return "[Circular]";
+    if (val instanceof Date) {
+      return Number.isNaN(val.getTime()) ? null : val.toISOString();
     }
-    return out;
+    if (Buffer.isBuffer(val) || ArrayBuffer.isView(val)) {
+      return `[BINARY:${val.byteLength} bytes]`;
+    }
+    seen.add(val);
+    try {
+      if (Array.isArray(val)) {
+        return val.map((item) => stripPgNullsDeep(item, depth + 1, seen));
+      }
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(val)) {
+        if (v !== undefined) {
+          out[toWellFormedUnicode(k)] = stripPgNullsDeep(v, depth + 1, seen);
+        }
+      }
+      return out;
+    } finally {
+      seen.delete(val);
+    }
   }
   return val;
 }
@@ -461,6 +490,7 @@ export class QdrantAdapter implements IVectorStoreAdapter {
       vector: vectors[idx],
       payload: {
         ...doc.metadata,
+        tenantId: String(doc.metadata?.tenantId || this.config?.tenantId || "default"),
         pageContent: doc.pageContent,
       },
     }));
@@ -522,9 +552,11 @@ export class QdrantAdapter implements IVectorStoreAdapter {
     tenantId: string,
     userRoles: string[]
   ): Promise<Array<[Document, number]>> {
+    if (filenames.length === 0 || !Number.isFinite(k) || k <= 0) return [];
+    const safeK = Math.floor(k);
     if (!this.config) throw new Error("Configuration required for Qdrant search");
     const embeddings = getEmbeddings(this.config);
-    const vector = await embeddings.embedQuery(query);
+    const vector = assertValidQueryVector(await embeddings.embedQuery(query));
 
     const res = await this.fetchQdrant(
       `/collections/${this.encodedCollection}/points/search`,
@@ -532,7 +564,7 @@ export class QdrantAdapter implements IVectorStoreAdapter {
         method: "POST",
         body: JSON.stringify({
           vector,
-          limit: Math.min(50, k * 2),
+          limit: Math.min(50, safeK * 2),
           with_payload: true,
           filter: {
             must: [
@@ -544,6 +576,10 @@ export class QdrantAdapter implements IVectorStoreAdapter {
       },
       15000
     );
+    if (res.status === 404) {
+      await res.body?.cancel().catch(() => {});
+      return [];
+    }
     if (!res.ok) {
       await res.body?.cancel().catch(() => {});
       throw new Error(`Qdrant search failed (${res.status})`);
@@ -555,11 +591,12 @@ export class QdrantAdapter implements IVectorStoreAdapter {
       const payload = hit?.payload || {};
       const { pageContent, ...meta } = payload;
       if (hasDocumentAccess(meta, tenantId, userRoles)) {
-        const distance = Math.max(0, 1 - Number(hit.score ?? 0));
+        const rawScore = Number(hit.score);
+        const distance = Number.isFinite(rawScore) ? Math.max(0, 1 - rawScore) : 1;
         mapped.push([new Document({ pageContent: String(pageContent || ""), metadata: meta }), distance]);
       }
     }
-    return mapped.slice(0, k);
+    return mapped.slice(0, safeK);
   }
 
   async getAllByFilenames(
@@ -568,10 +605,12 @@ export class QdrantAdapter implements IVectorStoreAdapter {
     userRoles: string[],
     limit: number = 1000
   ): Promise<Document[]> {
+    if (filenames.length === 0 || !Number.isFinite(limit) || limit <= 0) return [];
+    const safeLimit = Math.floor(limit);
     const docs: Document[] = [];
     let offset: any = undefined;
-    for (let page = 0; page < 20 && docs.length < limit; page++) {
-      const pageLimit = Math.min(250, limit - docs.length);
+    for (let page = 0; page < 20 && docs.length < safeLimit; page++) {
+      const pageLimit = Math.min(250, safeLimit - docs.length);
       const res = await this.fetchQdrant(
         `/collections/${this.encodedCollection}/points/scroll`,
         {
@@ -606,7 +645,7 @@ export class QdrantAdapter implements IVectorStoreAdapter {
       offset = data?.result?.next_page_offset;
       if (offset === null || offset === undefined || points.length === 0) break;
     }
-    return docs.slice(0, limit);
+    return docs.slice(0, safeLimit);
   }
 
   async listDocuments(tenantId: string, userRoles: string[]): Promise<string[]> {
@@ -782,22 +821,24 @@ export class PineconeAdapter implements IVectorStoreAdapter {
   }
 
   private sanitizePineconeMeta(meta: Record<string, any>, tenantId: string, text: string): Record<string, string | number | boolean | string[]> {
-    const out: Record<string, string | number | boolean | string[]> = {
-      tenantId,
-      text: text.slice(0, 35000),
-    };
+    const entries = new Map<string, string | number | boolean | string[]>([
+      ["tenantId", tenantId],
+      ["text", text.slice(0, 35000)],
+    ]);
     for (const [k, v] of Object.entries(meta || {})) {
       if (v === null || v === undefined || k === "text" || k === "tenantId") continue;
-      if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
-        out[k] = v;
+      if (typeof v === "string" || typeof v === "boolean") {
+        entries.set(k, v);
+      } else if (typeof v === "number") {
+        if (Number.isFinite(v)) entries.set(k, v);
       } else if (Array.isArray(v)) {
         const strs = v.filter(item => item !== null && item !== undefined).map(String);
-        if (strs.length > 0) out[k] = strs;
+        if (strs.length > 0) entries.set(k, strs);
       } else if (typeof v === "object") {
-        out[k] = JSON.stringify(v);
+        entries.set(k, sanitizePgJson(v));
       }
     }
-    return out;
+    return Object.fromEntries(entries);
   }
 
   async indexDocuments(docs: Document[]): Promise<void> {
@@ -885,9 +926,11 @@ export class PineconeAdapter implements IVectorStoreAdapter {
     tenantId: string,
     userRoles: string[]
   ): Promise<Array<[Document, number]>> {
+    if (filenames.length === 0 || !Number.isFinite(k) || k <= 0) return [];
+    const safeK = Math.floor(k);
     if (!this.config) throw new Error("Configuration required for Pinecone search");
     const embeddings = getEmbeddings(this.config);
-    const vector = await embeddings.embedQuery(query);
+    const vector = assertValidQueryVector(await embeddings.embedQuery(query));
 
     const res = await this.fetchPinecone(
       `/query`,
@@ -895,7 +938,7 @@ export class PineconeAdapter implements IVectorStoreAdapter {
         method: "POST",
         body: JSON.stringify({
           vector,
-          topK: Math.min(50, k * 2),
+          topK: Math.min(50, safeK * 2),
           namespace: tenantId,
           includeMetadata: true,
           filter: { filename: { $in: filenames } },
@@ -914,11 +957,12 @@ export class PineconeAdapter implements IVectorStoreAdapter {
       const meta = m?.metadata || {};
       if (hasDocumentAccess({ ...meta, tenantId }, tenantId, userRoles)) {
         const { text, ...rest } = meta;
-        const distance = Math.max(0, 1 - Number(m.score ?? 0));
+        const rawScore = Number(m.score);
+        const distance = Number.isFinite(rawScore) ? Math.max(0, 1 - rawScore) : 1;
         results.push([new Document({ pageContent: String(text || ""), metadata: rest }), distance]);
       }
     }
-    return results.slice(0, k);
+    return results.slice(0, safeK);
   }
 
   private async listAllVectorIds(
@@ -980,11 +1024,13 @@ export class PineconeAdapter implements IVectorStoreAdapter {
     userRoles: string[],
     limit: number = 1000
   ): Promise<Document[]> {
+    if (filenames.length === 0 || !Number.isFinite(limit) || limit <= 0) return [];
+    const safeLimit = Math.floor(limit);
     try {
       const filenameSet = new Set(filenames);
       const docs: Document[] = [];
       let paginationToken: string | undefined;
-      for (let page = 0; page < 500 && docs.length < limit; page++) {
+      for (let page = 0; page < 500 && docs.length < safeLimit; page++) {
         const qs = new URLSearchParams({
           namespace: tenantId,
           limit: "100",
@@ -1004,7 +1050,7 @@ export class PineconeAdapter implements IVectorStoreAdapter {
               if (filenameSet.has(meta.filename) && hasDocumentAccess({ ...meta, tenantId }, tenantId, userRoles)) {
                 const { text, ...rest } = meta;
                 docs.push(new Document({ pageContent: String(text || ""), metadata: rest }));
-                if (docs.length >= limit) return false;
+                if (docs.length >= safeLimit) return false;
               }
             }
           });
@@ -1313,11 +1359,12 @@ export class PgVectorAdapter implements IVectorStoreAdapter {
     userRoles: string[]
   ): Promise<Array<[Document, number]>> {
     if (!this.config) throw new Error("Configuration required for pgvector search");
-    if (filenames.length === 0) return [];
+    if (filenames.length === 0 || !Number.isFinite(k) || k <= 0) return [];
+    const safeK = Math.floor(k);
     const embeddings = getEmbeddings(this.config);
     const vec = await embeddings.embedQuery(query);
     const vecLiteral = this.formatPgVector(vec);
-    const fetchLimit = Math.min(100, Math.max(k * 2, 10));
+    const fetchLimit = Math.min(100, Math.max(safeK * 2, 10));
 
     return await this.withClient(async (client) => {
       try {
@@ -1333,13 +1380,14 @@ export class PgVectorAdapter implements IVectorStoreAdapter {
         for (const row of res.rows) {
           const meta = (row.metadata && typeof row.metadata === "object" ? row.metadata : {}) as Record<string, any>;
           if (hasDocumentAccess({ ...meta, tenantId }, tenantId, userRoles)) {
+            const rawDistance = Number(row.distance ?? Number.NaN);
             out.push([
               new Document({ pageContent: String(row.content || ""), metadata: meta }),
-              Math.max(0, Number(row.distance ?? 0)),
+              Number.isFinite(rawDistance) ? Math.max(0, rawDistance) : 2,
             ]);
           }
         }
-        return out.slice(0, k);
+        return out.slice(0, safeK);
       } catch (err: any) {
         if (err?.code === "42P01") return [];
         throw err;
@@ -1353,7 +1401,8 @@ export class PgVectorAdapter implements IVectorStoreAdapter {
     userRoles: string[],
     limit: number = 1000
   ): Promise<Document[]> {
-    if (filenames.length === 0) return [];
+    if (filenames.length === 0 || !Number.isFinite(limit) || limit <= 0) return [];
+    const safeLimit = Math.floor(limit);
     return await this.withClient(async (client) => {
       try {
         const res = await client.query(
@@ -1362,7 +1411,7 @@ export class PgVectorAdapter implements IVectorStoreAdapter {
            WHERE tenant_id = $1 AND filename = ANY($2::text[])
            ORDER BY created_at ASC
            LIMIT $3`,
-          [tenantId, filenames, limit]
+          [tenantId, filenames, safeLimit]
         );
         const docs: Document[] = [];
         for (const row of res.rows) {

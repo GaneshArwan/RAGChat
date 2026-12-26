@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { ConnectorDocument, ConnectorPayload, decodeXmlEntities, drainResponse, htmlToText, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
+import { clampPositiveInt, ConnectorDocument, ConnectorPayload, decodeXmlEntities, drainResponse, htmlToText, readResponseTextBounded, safeFetch, sanitizeConnectorSourceName } from "./types";
 
 function extractLinksFromSitemap(xml: string, maxPages: number): string[] {
   const urls: string[] = [];
@@ -19,6 +19,8 @@ function extractLinksFromHtml(html: string, baseUrl: string, maxPages: number): 
     if (links.size >= maxPages) break;
     try {
       const resolved = new URL(decodeXmlEntities(m[1]), base);
+      if (resolved.username || resolved.password) continue;
+      resolved.hash = "";
       if (resolved.origin === base.origin && !/\.(png|jpg|jpeg|gif|svg|css|js|ico|pdf|zip)$/i.test(resolved.pathname)) {
         links.add(resolved.toString());
       }
@@ -31,13 +33,21 @@ function extractLinksFromHtml(html: string, baseUrl: string, maxPages: number): 
 
 export async function fetchWebConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   if (!input.url) throw new Error("Web URL is required");
-  const maxPages = Math.min(25, input.maxPages || 5);
-  let startUrl: string;
+  const maxPages = clampPositiveInt(input.maxPages, 5, 25);
+  let parsedStart: URL;
   try {
-    startUrl = new URL(input.url.trim()).toString();
+    parsedStart = new URL(input.url.trim());
   } catch {
     throw new Error("Invalid Web URL");
   }
+  if (!["http:", "https:"].includes(parsedStart.protocol)) {
+    throw new Error("Web URL must use HTTP or HTTPS");
+  }
+  if (parsedStart.username || parsedStart.password) {
+    throw new Error("Web URL must not contain embedded credentials");
+  }
+  parsedStart.hash = "";
+  const startUrl = parsedStart.toString();
 
   const initialRes = await safeFetch(startUrl, {
     headers: { "User-Agent": "RAGChat-Enterprise-Crawler/1.0" },
@@ -47,21 +57,26 @@ export async function fetchWebConnector(input: ConnectorPayload): Promise<Connec
     throw new Error(`Failed to fetch URL (${initialRes.status})`);
   }
 
-  const contentType = initialRes.headers.get("content-type") || "";
+  const contentType = (initialRes.headers.get("content-type") || "").toLowerCase();
   const body = await readResponseTextBounded(initialRes, 2 * 1024 * 1024);
+  const isXml = contentType.includes("xml") || parsedStart.pathname.toLowerCase().endsWith(".xml");
 
-  const targets: string[] =
-    contentType.includes("xml") || startUrl.endsWith(".xml")
-      ? extractLinksFromSitemap(body, maxPages)
-      : [startUrl, ...extractLinksFromHtml(body, startUrl, Math.max(0, maxPages - 1))];
+  const targets: string[] = isXml
+    ? extractLinksFromSitemap(body, maxPages)
+    : [startUrl, ...extractLinksFromHtml(body, startUrl, Math.max(0, maxPages - 1))];
 
   const uniqueTargets = Array.from(new Set(targets)).slice(0, maxPages);
   const docs: ConnectorDocument[] = [];
 
   for (const target of uniqueTargets) {
     try {
+      const parsedTarget = new URL(target);
+      if (!["http:", "https:"].includes(parsedTarget.protocol)) continue;
+      if (parsedTarget.username || parsedTarget.password) continue;
+      const displayUrl = `${parsedTarget.origin}${parsedTarget.pathname}`;
+
       let html: string;
-      if (target === startUrl && !contentType.includes("xml")) {
+      if (target === startUrl && !isXml) {
         html = body;
       } else {
         const res = await safeFetch(target, { headers: { "User-Agent": "RAGChat-Enterprise-Crawler/1.0" } });
@@ -72,18 +87,17 @@ export async function fetchWebConnector(input: ConnectorPayload): Promise<Connec
         html = await readResponseTextBounded(res, 2 * 1024 * 1024);
       }
       const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
-      const title = titleMatch ? titleMatch[1].trim() : target;
+      const title = titleMatch ? titleMatch[1].trim() : displayUrl;
       const text = htmlToText(html);
       if (text.length < 40) continue;
 
-      const parsedTarget = new URL(target);
       const querySuffix = parsedTarget.search
         ? `_${crypto.createHash("sha256").update(parsedTarget.search, "utf8").digest("hex").slice(0, 8)}`
         : "";
       docs.push({
         sourceName: sanitizeConnectorSourceName(`${parsedTarget.hostname}_${parsedTarget.pathname}${querySuffix}.txt`),
-        content: `# ${title}\nURL: ${target}\n\n${text.slice(0, 50000)}`,
-        metadata: { source: target, section: title.slice(0, 80), page: 1 },
+        content: `# ${title}\nURL: ${displayUrl}\n\n${text.slice(0, 50000)}`,
+        metadata: { source: displayUrl, section: title.slice(0, 80), page: 1 },
       });
     } catch {
       // Skip unreachable sub-pages without failing whole crawl

@@ -270,3 +270,24 @@ func TestSplitChunksSanitizesMultilineAndLongSection(t *testing.T) {
 		t.Fatalf("header first line malformed: %q", firstLine)
 	}
 }
+
+func TestRedactPIIGitHubAWSSlackAndFilenameSanitization(t *testing.T) {
+	dummyGh := "ghp_" + "1234567890" + "abcdefghij1234567890abcd"
+	dummyAws := "AKIA" + "IOSFODNN7EXAMPLE"
+	dummySlack := "xoxb-" + "1234567890-" + "1234567890-abcdef123456"
+	out, cnt := redactPII("gh=" + dummyGh + " aws=" + dummyAws + " slack=" + dummySlack)
+	if cnt != 3 {
+		t.Fatalf("expected 3 redactions, got %d (%s)", cnt, out)
+	}
+	if strings.Contains(out, "ghp_") || strings.Contains(out, "AKIA") || strings.Contains(out, "xoxb-") {
+		t.Fatalf("secrets leaked in Go worker redactPII: %s", out)
+	}
+	chunks := splitChunks("Chunk body text.", "evil\r\nFAKE.md", 1, "General", 500, 50)
+	if len(chunks) != 1 {
+		t.Fatalf("expected 1 chunk, got %d", len(chunks))
+	}
+	firstLine := strings.SplitN(chunks[0].PageContent, "\n", 2)[0]
+	if strings.ContainsAny(firstLine, "\r\n") || !strings.HasSuffix(firstLine, "]") {
+		t.Fatalf("filename CRLF broke header line: %q", firstLine)
+	}
+}
