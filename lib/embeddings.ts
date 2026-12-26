@@ -24,7 +24,7 @@ export function getChromaClient(url: string) {
     const parsed = new URL(url);
     return new ChromaClient({
       host: parsed.hostname,
-      port: parseInt(parsed.port) || (parsed.protocol === "https:" ? 443 : 80),
+      port: parseInt(parsed.port, 10) || (parsed.protocol === "https:" ? 443 : 80),
       ssl: parsed.protocol === "https:",
     });
   } catch (e) {
@@ -34,7 +34,7 @@ export function getChromaClient(url: string) {
 
 export function getEmbeddings(config: AppConfig) {
   const provider = config.embeddingProvider || config.provider;
-  const modelId = config.embeddingModelId;
+  const modelId = config.embeddingModelId?.trim();
   const baseUrl = config.embeddingBaseUrl?.trim() || config.baseUrl?.trim() || "";
 
   let apiKey = "";

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { ConfigSchema } from "@/lib/config";
 import { rateLimit } from "@/lib/rate-limit";
-import { classifyPublicError, getClientIp, isSafeFilename, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
+import { classifyPublicError, formatZodIssues, getClientIp, isSafeFilename, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
 import { resolveAuthContext } from "@/lib/auth";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { evaluateRagCases } from "@/lib/eval";
@@ -12,7 +12,7 @@ const EvalRequestSchema = z.object({
   config: ConfigSchema,
   activeFilenames: z.array(z.string().max(255)).max(200).optional(),
   cases: z.array(z.object({
-    question: z.string().min(1).max(2000),
+    question: z.string().trim().min(1).max(2000),
     expectedKeywords: z.array(z.string().max(100)).max(15).optional(),
     expectedFilename: z.string().max(255).optional(),
   })).min(1).max(10),
@@ -52,7 +52,10 @@ export async function POST(req: Request) {
 
     const parsed = EvalRequestSchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: "Invalid evaluation payload", details: z.treeifyError(parsed.error) }, { status: 400 });
+      return NextResponse.json(
+        { error: "Invalid evaluation payload", code: "VALIDATION_ERROR", details: formatZodIssues(parsed.error) },
+        { status: 400 }
+      );
     }
 
     const { config, activeFilenames, cases } = parsed.data;

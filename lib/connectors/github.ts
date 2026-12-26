@@ -52,7 +52,7 @@ export async function fetchGitHubConnector(input: ConnectorPayload): Promise<Con
       continue;
     }
     const fileJson = await readResponseJsonBounded(fileRes, 2 * 1024 * 1024);
-    if (!fileJson?.content) continue;
+    if (typeof fileJson?.content !== "string") continue;
     const decoded = Buffer.from(fileJson.content, "base64").toString("utf-8").trim();
     if (!decoded) continue;
 
@@ -69,13 +69,16 @@ export async function fetchGitHubConnector(input: ConnectorPayload): Promise<Con
       const issues = await readResponseJsonBounded(issuesRes, 2 * 1024 * 1024);
       if (Array.isArray(issues) && issues.length > 0) {
         const summary = issues
-          .map((iss: any) => `## Issue #${iss.number}: ${iss.title}\nState: ${iss.state}\n${(iss.body || "").slice(0, 1500)}`)
+          .filter((iss: any): iss is Record<string, any> => Boolean(iss) && typeof iss === "object")
+          .map((iss) => `## Issue #${iss.number ?? ""}: ${typeof iss.title === "string" ? iss.title : ""}\nState: ${typeof iss.state === "string" ? iss.state : ""}\n${typeof iss.body === "string" ? iss.body.slice(0, 1500) : ""}`)
           .join("\n\n");
-        docs.push({
-          sourceName: sanitizeConnectorSourceName(`github_${repo}_issues.md`),
-          content: summary,
-          metadata: { source: `https://github.com/${repo}/issues`, section: "Open Issues", page: 1 },
-        });
+        if (summary) {
+          docs.push({
+            sourceName: sanitizeConnectorSourceName(`github_${repo}_issues.md`),
+            content: summary,
+            metadata: { source: `https://github.com/${repo}/issues`, section: "Open Issues", page: 1 },
+          });
+        }
       }
     } else {
       await drainResponse(issuesRes);

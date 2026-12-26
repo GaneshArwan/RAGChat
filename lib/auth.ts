@@ -34,6 +34,12 @@ export function signSessionJwt(
   secret: string,
   ttlSeconds: number = 3600
 ): string {
+  if (!secret || !secret.trim()) {
+    throw new Error("JWT secret must be non-empty");
+  }
+  if (!Number.isFinite(ttlSeconds)) {
+    throw new Error("JWT ttlSeconds must be finite");
+  }
   const now = Math.floor(Date.now() / 1000);
   const claims: JwtClaims = {
     sub: payload.sub,
@@ -50,6 +56,7 @@ export function signSessionJwt(
 
 export function verifySessionJwt(token: string, secret: string): JwtClaims | null {
   try {
+    if (!token || !secret || !secret.trim()) return null;
     const parts = token.split(".");
     if (parts.length !== 3) return null;
     const [header, body, sig] = parts;

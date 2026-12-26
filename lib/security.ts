@@ -38,7 +38,11 @@ export function redactPii(text: string): { text: string; redactions: number } {
   if (out.includes("@")) {
     out = replaceCount(out, /(?<![A-Z0-9._%+-])[A-Z0-9._%+-]{1,64}@[A-Z0-9.-]{1,253}\.[A-Z]{2,24}\b/gi, "[REDACTED_EMAIL]");
   }
-  out = replaceCount(out, /(sk-[a-zA-Z0-9_-]{20,})|(AIza[a-zA-Z0-9_-]{35})/g, "[REDACTED_KEY]");
+  out = replaceCount(
+    out,
+    /(sk-[a-zA-Z0-9_-]{20,})|(AIza[a-zA-Z0-9_-]{35})|(gh[pousr]_[a-zA-Z0-9]{20,})|(github_pat_[a-zA-Z0-9_]{20,})|(\bAKIA[0-9A-Z]{16}\b)|(\bxox[baprs]-[a-zA-Z0-9-]{10,}\b)/g,
+    "[REDACTED_KEY]"
+  );
   out = replaceCount(out, /\b\d{3}-\d{2}-\d{4}\b/g, "[REDACTED_SSN]");
   out = replaceCount(out, /\b\d(?:[ -]?\d){12,15}\b/g, "[REDACTED_CARD]");
   out = replaceCount(out, /(?<!\w)(?:\+\d{1,3}[\s.-])?(?:\(\d{3}\)[\s.-]?|\d{3}[\s.-])\d{3}[\s.-]\d{4}\b/g, "[REDACTED_PHONE]");
@@ -51,30 +55,39 @@ export function redactPii(text: string): { text: string; redactions: number } {
  */
 export function redactObjectPii<T>(value: T): { value: T; redactions: number } {
   let redactions = 0;
-  const walk = (node: any): any => {
+  const seen = new WeakSet<object>();
+  const MAX_DEPTH = 32;
+  const walk = (node: any, depth: number): any => {
     if (typeof node === "string") {
       const res = redactPii(node);
       redactions += res.redactions;
       return res.text;
     }
-    if (Array.isArray(node)) {
-      return node.map(walk);
-    }
     if (Buffer.isBuffer(node) || ArrayBuffer.isView(node)) {
       return `[BINARY:${node.byteLength} bytes]`;
     }
     if (node && typeof node === "object" && !(node instanceof Date)) {
-      const out: Record<string, any> = {};
-      for (const [k, v] of Object.entries(node)) {
-        const keyRes = redactPii(k);
-        redactions += keyRes.redactions;
-        out[keyRes.text] = walk(v);
+      if (seen.has(node)) return "[Circular]";
+      if (depth >= MAX_DEPTH) return "[MaxDepth]";
+      seen.add(node);
+      try {
+        if (Array.isArray(node)) {
+          return node.map((item) => walk(item, depth + 1));
+        }
+        const out: Record<string, any> = {};
+        for (const [k, v] of Object.entries(node)) {
+          const keyRes = redactPii(k);
+          redactions += keyRes.redactions;
+          out[keyRes.text] = walk(v, depth + 1);
+        }
+        return out;
+      } finally {
+        seen.delete(node);
       }
-      return out;
     }
     return node;
   };
-  return { value: walk(value) as T, redactions };
+  return { value: walk(value, 0) as T, redactions };
 }
 
 export function normalizeRoles(roles?: string[] | string): string[] {
@@ -284,7 +297,13 @@ export function recordAuditEvent(event: Omit<AuditEvent, "id" | "timestamp">): A
     auditRingBuffer.length = MAX_AUDIT_EVENTS;
   }
 
-  const sanitizedDetails = sanitizeLog(JSON.stringify(entry.details)).replace(/[\r\n\x00-\x1f\x7f]+/g, " ");
+  let serializedDetails = "{}";
+  try {
+    serializedDetails = JSON.stringify(entry.details ?? {}) ?? "{}";
+  } catch {
+    serializedDetails = '"[Unserializable]"';
+  }
+  const sanitizedDetails = sanitizeLog(serializedDetails).replace(/[\r\n\x00-\x1f\x7f]+/g, " ");
   console.log(
     `[AUDIT] ${entry.timestamp} action=${entry.action} tenant=${entry.tenantId} status=${entry.status} details=${sanitizedDetails}`
   );
@@ -312,7 +331,8 @@ export function getAuditEvents(tenantId?: string, limit: number = 100): AuditEve
   const filtered = tenantId
     ? auditRingBuffer.filter(e => e.tenantId === tenantId)
     : auditRingBuffer;
-  return filtered.slice(0, Math.max(1, Math.min(500, limit)));
+  const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(500, Math.floor(limit))) : 100;
+  return filtered.slice(0, safeLimit);
 }
 
 /**

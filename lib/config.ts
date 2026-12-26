@@ -223,7 +223,7 @@ const OptionalRerankProvider = z
 export const ConfigSchema = z.object({
   provider: InferenceProviderSchema,
   apiKey: z.string().optional(),
-  modelId: z.string().min(1).max(128).regex(/^[^\r\n]+$/),
+  modelId: z.string().trim().min(1).max(128).regex(/^[^\r\n]+$/),
   baseUrl: z.string().optional(),
   
   // Embedding Overrides

@@ -12,11 +12,14 @@ export function unwrapFirestoreValue(val: any, depth: number = 0): any {
   if ("booleanValue" in val) return Boolean(val.booleanValue);
   if ("nullValue" in val) return null;
   if ("timestampValue" in val) return val.timestampValue;
-  if ("arrayValue" in val) return (val.arrayValue?.values || []).map((v: any) => unwrapFirestoreValue(v, depth + 1));
+  if ("arrayValue" in val) return (Array.isArray(val.arrayValue?.values) ? val.arrayValue.values : []).map((v: any) => unwrapFirestoreValue(v, depth + 1));
   if ("mapValue" in val) {
     const out: Record<string, any> = {};
-    for (const [k, v] of Object.entries(val.mapValue?.fields || {})) {
-      out[k] = unwrapFirestoreValue(v, depth + 1);
+    const fields = val.mapValue?.fields;
+    if (fields && typeof fields === "object" && !Array.isArray(fields)) {
+      for (const [k, v] of Object.entries(fields)) {
+        out[k] = unwrapFirestoreValue(v, depth + 1);
+      }
     }
     return out;
   }
@@ -31,16 +34,23 @@ export function unwrapDynamoValue(val: any, depth: number = 0): any {
   if ("BOOL" in val) return Boolean(val.BOOL);
   if ("NULL" in val) return null;
   if ("SS" in val) return val.SS;
-  if ("NS" in val) return (val.NS || []).map(Number);
-  if ("L" in val) return (val.L || []).map((v: any) => unwrapDynamoValue(v, depth + 1));
+  if ("NS" in val) return (Array.isArray(val.NS) ? val.NS : []).map(Number);
+  if ("L" in val) return (Array.isArray(val.L) ? val.L : []).map((v: any) => unwrapDynamoValue(v, depth + 1));
   if ("M" in val) {
     const out: Record<string, any> = {};
-    for (const [k, v] of Object.entries(val.M || {})) {
-      out[k] = unwrapDynamoValue(v, depth + 1);
+    if (val.M && typeof val.M === "object" && !Array.isArray(val.M)) {
+      for (const [k, v] of Object.entries(val.M)) {
+        out[k] = unwrapDynamoValue(v, depth + 1);
+      }
     }
     return out;
   }
   return val;
+}
+
+function clampRows(raw: number | undefined, fallback: number, max: number): number {
+  const n = typeof raw === "number" && Number.isFinite(raw) ? Math.floor(raw) : fallback;
+  return Math.max(1, Math.min(max, n));
 }
 
 export async function fetchSupabaseConnector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
@@ -55,7 +65,7 @@ export async function fetchSupabaseConnector(input: ConnectorPayload): Promise<C
     throw new Error("Supabase URL, API Key, and valid Table Name are required");
   }
 
-  const limit = Math.min(500, input.maxRows || 100);
+  const limit = clampRows(input.maxRows, 100, 500);
   const res = await safeFetch(`${baseUrl}/rest/v1/${encodePathSegment(tableName, "Supabase tableName")}?select=*&limit=${limit}`, {
     headers: {
       apikey: apiKey,
@@ -95,9 +105,10 @@ export async function fetchElasticsearchConnector(input: ConnectorPayload): Prom
       : `ApiKey ${token}`;
   }
 
+  const esSize = clampRows(input.maxRows, 25, 100);
   const bodyPayload = input.sqlQuery?.trim()
-    ? { size: Math.min(100, input.maxRows || 25), query: { query_string: { query: input.sqlQuery.trim() } } }
-    : { size: Math.min(100, input.maxRows || 25), query: { match_all: {} } };
+    ? { size: esSize, query: { query_string: { query: input.sqlQuery.trim() } } }
+    : { size: esSize, query: { match_all: {} } };
 
   const res = await safeFetch(`${baseUrl}/${encodePathSegment(indexName, "Elasticsearch indexName")}/_search`, {
     method: "POST",
@@ -109,7 +120,7 @@ export async function fetchElasticsearchConnector(input: ConnectorPayload): Prom
     throw new Error(`Elasticsearch search failed (${res.status})`);
   }
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
-  const hits = data?.hits?.hits || [];
+  const hits = (Array.isArray(data?.hits?.hits) ? data.hits.hits : []).filter((h: any) => Boolean(h) && typeof h === "object");
   if (hits.length === 0) throw new Error("Elasticsearch index returned 0 hits");
 
   const lines = hits.map((h: any, i: number) => `Doc ${i + 1} (${h._id}): ${JSON.stringify(h._source || {})}`);
@@ -128,7 +139,7 @@ export async function fetchFirestoreConnector(input: ConnectorPayload): Promise<
     throw new Error("Firebase Project ID, Collection name, and OAuth Access Token are required");
   }
 
-  const pageSize = Math.min(200, input.maxRows || 50);
+  const pageSize = clampRows(input.maxRows, 50, 200);
   const res = await safeFetch(
     `https://firestore.googleapis.com/v1/projects/${encodePathSegment(projectId, "Firestore projectId")}/databases/(default)/documents/${encodePathSegment(collection, "Firestore collection")}?pageSize=${pageSize}`,
     { headers: { Authorization: `Bearer ${token}` } }
@@ -138,7 +149,7 @@ export async function fetchFirestoreConnector(input: ConnectorPayload): Promise<
     throw new Error(`Firestore REST API failed (${res.status})`);
   }
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
-  const docs = Array.isArray(data?.documents) ? data.documents : [];
+  const docs = (Array.isArray(data?.documents) ? data.documents : []).filter((d: any) => Boolean(d) && typeof d === "object");
   if (docs.length === 0) throw new Error("Firestore collection returned 0 documents");
 
   const lines = docs.map((d: any, i: number) => {
@@ -176,7 +187,7 @@ export async function fetchDynamoDbConnector(input: ConnectorPayload): Promise<C
     throw new Error("DynamoDB Table Name, Access Key ID, and Secret Access Key are required");
   }
 
-  const body = JSON.stringify({ TableName: tableName, Limit: Math.min(100, input.maxRows || 50) });
+  const body = JSON.stringify({ TableName: tableName, Limit: clampRows(input.maxRows, 50, 100) });
   const targetUrl = new URL(`${endpointBase}/`);
   const now = new Date();
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
@@ -213,7 +224,7 @@ export async function fetchDynamoDbConnector(input: ConnectorPayload): Promise<C
     throw new Error(`DynamoDB Scan failed (${res.status})`);
   }
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
-  const items = Array.isArray(data?.Items) ? data.Items : [];
+  const items = (Array.isArray(data?.Items) ? data.Items : []).filter((item: any) => Boolean(item) && typeof item === "object");
   if (items.length === 0) throw new Error("DynamoDB table returned 0 items");
 
   const lines = items.map((item: any, i: number) => {
@@ -239,7 +250,7 @@ export async function fetchAirtableConnector(input: ConnectorPayload): Promise<C
     throw new Error("Airtable API Token, Base ID, and Table Name are required");
   }
 
-  const maxRecords = Math.min(100, input.maxRows || 50);
+  const maxRecords = clampRows(input.maxRows, 50, 100);
   const res = await safeFetch(
     `https://api.airtable.com/v0/${encodePathSegment(baseId, "Airtable baseId")}/${encodePathSegment(tableName, "Airtable tableName")}?maxRecords=${maxRecords}`,
     { headers: { Authorization: `Bearer ${token}` } }
@@ -249,7 +260,7 @@ export async function fetchAirtableConnector(input: ConnectorPayload): Promise<C
     throw new Error(`Airtable API failed (${res.status})`);
   }
   const data = await readResponseJsonBounded(res, 2 * 1024 * 1024);
-  const records = Array.isArray(data?.records) ? data.records : [];
+  const records = (Array.isArray(data?.records) ? data.records : []).filter((r: any) => Boolean(r) && typeof r === "object");
   if (records.length === 0) throw new Error("Airtable table returned 0 records");
 
   const lines = records.map((r: any, i: number) => `Record ${i + 1} (${r.id}): ${JSON.stringify(r.fields || {})}`);
@@ -268,7 +279,7 @@ export async function fetchRedisDbConnector(input: ConnectorPayload): Promise<Co
   const redisOpts = await buildRedisClientOptions(connStr, Boolean(input.connectionString?.trim()));
 
   const pattern = input.keyPattern?.trim() || "*";
-  const maxKeys = Math.min(100, input.maxRows || 50);
+  const maxKeys = clampRows(input.maxRows, 50, 100);
   const client = new Redis({
     ...redisOpts,
     maxRetriesPerRequest: 1,

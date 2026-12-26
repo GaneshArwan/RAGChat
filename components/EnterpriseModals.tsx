@@ -155,12 +155,14 @@ export function ConnectorsHubModal({
 
   useEffect(() => {
     if (!isOpen) return;
+    let active = true;
     fetch("/api/connectors")
-      .then(r => safeReadJson(r))
+      .then(async r => (r.ok ? safeReadJson(r) : null))
       .then(data => {
-        if (Array.isArray(data.connectors)) setCatalog(data.connectors);
+        if (active && Array.isArray(data?.connectors)) setCatalog(data.connectors);
       })
       .catch(() => {});
+    return () => { active = false; };
   }, [isOpen]);
 
   useEffect(() => {
@@ -351,7 +353,7 @@ export function ConnectorsHubModal({
               </div>
               <div className="space-y-1">
                 <label className={labelCls}>Max Pages (1-25)</label>
-                <input type="number" min={1} max={25} className={inputCls} value={form.maxPages} onChange={e => setForm({ ...form, maxPages: parseInt(e.target.value, 10) || 5 })} />
+                <input type="number" min={1} max={25} className={inputCls} value={form.maxPages} onChange={e => setForm({ ...form, maxPages: Math.min(25, Math.max(1, parseInt(e.target.value, 10) || 5)) })} />
               </div>
             </div>
           )}
@@ -636,7 +638,7 @@ export function ConnectorsHubModal({
               )}
               <div className="space-y-1">
                 <label className={labelCls}>Max Rows / Keys</label>
-                <input type="number" min={1} max={500} className={inputCls} value={form.maxRows} onChange={e => setForm({ ...form, maxRows: parseInt(e.target.value, 10) || 100 })} />
+                <input type="number" min={1} max={500} className={inputCls} value={form.maxRows} onChange={e => setForm({ ...form, maxRows: Math.min(500, Math.max(1, parseInt(e.target.value, 10) || 100)) })} />
               </div>
               {selected === "databricks" && (
                 <div className="space-y-1">
@@ -821,13 +823,19 @@ export function AuditApiModal({
       setEvalError("Enter at least one evaluation question.");
       return;
     }
-    setEvalRunning(true);
-    try {
-      const cases = lines.map(line => {
+    const cases = lines
+      .map(line => {
         const [question, kwRaw, expectedFilename] = line.split("|").map(s => s.trim());
         const expectedKeywords = kwRaw ? kwRaw.split(",").map(k => k.trim()).filter(Boolean) : undefined;
         return { question, expectedKeywords, expectedFilename: expectedFilename || undefined };
-      });
+      })
+      .filter(c => c.question.length > 0);
+    if (cases.length === 0) {
+      setEvalError("Enter at least one evaluation question.");
+      return;
+    }
+    setEvalRunning(true);
+    try {
       const res = await fetch("/api/eval", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -980,7 +988,7 @@ export function AuditApiModal({
                           <span className="font-bold">{job.source}</span>
                           <span className="text-slate-600 dark:text-slate-400 text-[10px]">{job.chunkCount} chunks • {job.indexedFiles?.length || 0} files</span>
                         </div>
-                        <span className="font-mono text-[10px] text-slate-600 dark:text-slate-400">{job.id.slice(0, 8)}</span>
+                        <span className="font-mono text-[10px] text-slate-600 dark:text-slate-400">{String(job.id || "").slice(0, 8)}</span>
                       </div>
                     ))}
                   </div>
@@ -1077,7 +1085,7 @@ export function AuditApiModal({
                 <span className="text-[10px] font-black uppercase tracking-widest text-emerald-600 dark:text-emerald-400">Headless Query API (`POST /api/v1/query`)</span>
                 <button
                   type="button"
-                  onClick={() => navigator.clipboard?.writeText(queryCurl)}
+                  onClick={() => void navigator.clipboard?.writeText(queryCurl)?.catch(() => {})}
                   className="flex items-center gap-1 text-[10px] font-black uppercase text-emerald-600 hover:underline"
                 >
                   <Copy size={12} /> Copy cURL

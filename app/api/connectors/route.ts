@@ -4,7 +4,7 @@ import { z } from "zod";
 import { Document } from "@langchain/core/documents";
 import { ConfigSchema } from "@/lib/config";
 import { rateLimit } from "@/lib/rate-limit";
-import { classifyPublicError, getClientIp, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
+import { classifyPublicError, formatZodIssues, getClientIp, PayloadTooLargeError, readRequestJsonBounded, sanitizeLog } from "@/lib/validation";
 import { ConnectorPayloadSchema, usesServerConnectorEnv } from "@/lib/connectors/types";
 import { getConnectorCatalog, runConnector } from "@/lib/connectors/registry";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
@@ -81,7 +81,10 @@ export async function POST(req: Request) {
 
     const parsed = ConnectorSyncSchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: "Invalid connector request", details: z.treeifyError(parsed.error) }, { status: 400 });
+      return NextResponse.json(
+        { error: "Invalid connector request", code: "VALIDATION_ERROR", details: formatZodIssues(parsed.error) },
+        { status: 400 }
+      );
     }
 
     const { connector, config, allowedRoles } = parsed.data;
@@ -112,12 +115,16 @@ export async function POST(req: Request) {
     const allChunks: Document[] = [];
     const indexedFiles: string[] = [];
     const unchangedFiles: string[] = [];
+    const blockedFiles = new Set<string>();
     const pendingHashes: Array<{ filename: string; hash: string; storeKey?: string; hadExisting?: boolean }> = [];
     let totalRedactions = 0;
 
     const groupedDocs = new Map<string, Document[]>();
     for (const item of rawDocs) {
-      if (protectedFiles.has(item.sourceName)) continue;
+      if (protectedFiles.has(item.sourceName)) {
+        blockedFiles.add(item.sourceName);
+        continue;
+      }
       const lcDoc = new Document({
         pageContent: item.content,
         metadata: item.metadata,
@@ -136,7 +143,10 @@ export async function POST(req: Request) {
       const ingestVersion = crypto.randomUUID();
       const { existing: existingFiles, protected: lockedProtected } = await getFilenameAccessStatus(adapter, tenantId, auth.roles, Array.from(groupedDocs.keys()));
       for (const [sourceName, groupDocs] of groupedDocs.entries()) {
-        if (lockedProtected.has(sourceName)) continue;
+        if (lockedProtected.has(sourceName)) {
+          blockedFiles.add(sourceName);
+          continue;
+        }
         const delta = await checkDeltaHashDistributed(tenantId, sourceName, buildGroupDeltaContent(groupDocs), adapter, {
           storeIndex: config.vectorStoreIndex,
           storeUrl: config.vectorStoreUrl,
@@ -169,6 +179,20 @@ export async function POST(req: Request) {
       }
 
       if (allChunks.length === 0 && unchangedFiles.length === 0) {
+        if (blockedFiles.size > 0) {
+          if (shouldRecordAudit(config.enableAuditLog, auth.authMode)) {
+            recordAuditEvent({
+              action: "connector_sync",
+              tenantId,
+              roles,
+              actorIp: ip,
+              vectorStore: adapter.provider,
+              details: { connector: connector.type, blocked: blockedFiles.size },
+              status: "blocked",
+            });
+          }
+          return NextResponse.json({ error: "Forbidden: role permissions blocked all documents in connector sync" }, { status: 403 });
+        }
         return NextResponse.json({ error: "Connector returned no indexable chunks" }, { status: 400 });
       }
 
@@ -240,16 +264,14 @@ export async function POST(req: Request) {
     }
     const msg = error?.message || "Connector sync failed";
     console.error("[Connectors] Sync error:", sanitizeLog(msg));
-    const isClientError = /required|invalid|must be|must use|must not|prohibited|disallowed|only read-only|unbalanced|blocked|unsupported|malformed/i.test(msg);
     const classified = classifyPublicError(error, "Connector sync failed");
-    const fallbackError = isClientError ? sanitizeLog(msg) : "Connector sync failed";
     return NextResponse.json(
       {
-        error: classified.code !== "INTERNAL_ERROR" ? classified.error : fallbackError,
+        error: classified.error,
         code: classified.code,
         ...(classified.hint ? { hint: classified.hint } : {}),
       },
-      { status: classified.code !== "INTERNAL_ERROR" ? classified.status : (isClientError ? 400 : 500) }
+      { status: classified.status }
     );
   }
 }

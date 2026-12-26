@@ -33,6 +33,8 @@ jobs:
         run: npm run lint
       - name: Unit & Integration Tests
         run: npm test
+      - name: Production Dependency Audit
+        run: npm audit --omit=dev --audit-level=high
       - name: Production Build
         run: npm run build
 
@@ -50,6 +52,6 @@ jobs:
       - name: Go Vet
         run: go vet ./...
       - name: Go Unit Tests
-        run: go test -v ./...
+        run: go test -race -count=1 -v ./...
       - name: Go Binary Build
         run: go build -o /tmp/ragchat-worker .

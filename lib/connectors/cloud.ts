@@ -99,7 +99,7 @@ function buildAwsHeaders(
 export async function fetchS3Connector(input: ConnectorPayload): Promise<ConnectorDocument[]> {
   const bucket = input.bucket?.trim();
   const region = input.region?.trim() || process.env.AWS_REGION || "us-east-1";
-  if (bucket && !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) {
+  if (bucket && (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket) || bucket.includes("..") || /^\d+\.\d+\.\d+\.\d+$/.test(bucket))) {
     throw new Error("Invalid S3 bucket name");
   }
   const rawEndpoint = input.endpoint?.trim() || process.env.S3_ENDPOINT?.trim() || "";
@@ -211,6 +211,7 @@ export async function fetchGoogleDriveConnector(input: ConnectorPayload): Promis
   const docs: ConnectorDocument[] = [];
 
   for (const f of files) {
+    if (!f || typeof f !== "object") continue;
     let encodedId: string;
     try {
       encodedId = encodePathSegment(String(f?.id || ""), "Google Drive file ID");
@@ -218,14 +219,15 @@ export async function fetchGoogleDriveConnector(input: ConnectorPayload): Promis
       continue;
     }
     let text = "";
-    if (f.mimeType === "application/vnd.google-apps.document") {
+    const mimeType = typeof f.mimeType === "string" ? f.mimeType : "";
+    if (mimeType === "application/vnd.google-apps.document") {
       const expRes = await safeFetch(
         `https://www.googleapis.com/drive/v3/files/${encodedId}/export?mimeType=text/plain`,
         { headers }
       );
       if (expRes.ok) text = await readResponseTextBounded(expRes, 2 * 1024 * 1024);
       else await drainResponse(expRes);
-    } else if (f.mimeType?.startsWith("text/") || f.mimeType === "application/json") {
+    } else if (mimeType.startsWith("text/") || mimeType === "application/json") {
       const dlRes = await safeFetch(
         `https://www.googleapis.com/drive/v3/files/${encodedId}?alt=media`,
         { headers }

@@ -3,12 +3,14 @@ import crypto from "node:crypto";
 import { z } from "zod";
 import { generateText } from "ai";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
+import { DocumentMetadataInput, DocumentMetadataInputSchema } from "@/lib/metadata";
+import { DocumentQualityReport } from "@/lib/document-quality";
 import { PDFLoader } from "@langchain/community/document_loaders/fs/pdf";
 import { DocxLoader } from "@langchain/community/document_loaders/fs/docx";
 import { ConfigSchema } from "@/lib/config";
 import { Document } from "@langchain/core/documents";
 import { rateLimit } from "@/lib/rate-limit";
-import { assertSafeDocxZip, classifyPublicError, sanitizeLog, isSafeFilename, getClientIp, readFormDataBounded, PayloadTooLargeError } from "@/lib/validation";
+import { assertSafeDocxZip, classifyPublicError, formatZodIssues, sanitizeLog, isSafeFilename, getClientIp, readFormDataBounded, PayloadTooLargeError } from "@/lib/validation";
 import { parseCsv } from "@/lib/connectors/types";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { getEmbeddings } from "@/lib/embeddings";
@@ -62,8 +64,37 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Invalid multipart form data" }, { status: 400 });
     }
     const files = formData.getAll("files").filter((f): f is File => f instanceof File);
-    const configRaw = formData.get("config") as string;
-    const allowedRolesRaw = formData.get("allowedRoles") as string | null;
+    const rawConfigField = formData.get("config");
+    const rawAllowedRolesField = formData.get("allowedRoles");
+    const rawMetadataField = formData.get("metadata");
+    if (rawConfigField !== null && typeof rawConfigField !== "string") {
+      return NextResponse.json({ error: "Invalid configuration field" }, { status: 400 });
+    }
+    if (rawAllowedRolesField !== null && typeof rawAllowedRolesField !== "string") {
+      return NextResponse.json({ error: "Invalid allowedRoles field" }, { status: 400 });
+    }
+    if (rawMetadataField !== null && typeof rawMetadataField !== "string") {
+      return NextResponse.json({ error: "Invalid metadata field" }, { status: 400 });
+    }
+    const configRaw = rawConfigField;
+    const allowedRolesRaw = rawAllowedRolesField;
+    let metadataOverrides: DocumentMetadataInput | undefined;
+    if (rawMetadataField && rawMetadataField.trim()) {
+      let metaJson: unknown;
+      try {
+        metaJson = JSON.parse(rawMetadataField);
+      } catch {
+        return NextResponse.json({ error: "Invalid metadata JSON" }, { status: 400 });
+      }
+      const metaParsed = DocumentMetadataInputSchema.safeParse(metaJson);
+      if (!metaParsed.success) {
+        return NextResponse.json(
+          { error: "Invalid document metadata", code: "VALIDATION_ERROR", details: formatZodIssues(metaParsed.error) },
+          { status: 400 }
+        );
+      }
+      metadataOverrides = metaParsed.data;
+    }
 
     if (!files.length) {
       return NextResponse.json({ error: "No files provided" }, { status: 400 });
@@ -93,7 +124,10 @@ export async function POST(req: Request) {
     if (!configResult.success) {
       const tree = z.treeifyError(configResult.error);
       console.error("[Upload] Config validation failed:", tree);
-      return NextResponse.json({ error: "Invalid configuration", details: tree }, { status: 400 });
+      return NextResponse.json(
+        { error: "Invalid configuration", code: "VALIDATION_ERROR", details: formatZodIssues(configResult.error) },
+        { status: 400 }
+      );
     }
 
     const config = configResult.data;
@@ -122,6 +156,8 @@ export async function POST(req: Request) {
     const indexedFiles: string[] = [];
     const skippedFiles: string[] = [];
     const fileErrors: string[] = [];
+    const qualityReports: DocumentQualityReport[] = [];
+    const qualityWarnings: string[] = [];
     const unchangedFiles: string[] = [];
     const pendingHashes: Array<{ filename: string; hash: string; storeKey?: string; hadExisting?: boolean }> = [];
     let totalRedactions = 0;
@@ -226,6 +262,7 @@ export async function POST(req: Request) {
       for (const [filename, group] of groupedUploads.entries()) {
         if (lockedProtected.has(filename)) {
           skippedFiles.push(filename);
+          fileErrors.push(`${filename}: Overwrite blocked by role permissions`);
           continue;
         }
         const delta = await checkDeltaHashDistributed(tenantId, filename, buildGroupDeltaContent(group.docs), adapter, {
@@ -234,6 +271,7 @@ export async function POST(req: Request) {
           allowedRoles,
           enablePiiRedaction: !!config.enablePiiRedaction,
           existsInStore: existingFiles ? existingFiles.has(filename) : undefined,
+          metadataOverrides,
         });
         if (!delta.changed) {
           unchangedFiles.push(filename);
@@ -241,13 +279,22 @@ export async function POST(req: Request) {
           continue;
         }
 
-        const { chunks, redactions } = await chunkDocumentsWithContext(group.docs, filename, {
+        const { chunks, redactions, quality } = await chunkDocumentsWithContext(group.docs, filename, {
           tenantId,
           allowedRoles,
           enablePiiRedaction: !!config.enablePiiRedaction,
           sourceType: group.sourceType,
           ingestVersion,
+          metadataOverrides,
         });
+        qualityReports.push(quality);
+        if (quality.grade === "poor" || quality.grade === "rejected" || quality.issues.some((i) => i.severity === "critical" || i.severity === "warning")) {
+          const summary = quality.issues
+            .filter((i) => i.severity === "critical" || i.severity === "warning")
+            .map((i) => i.message)
+            .join("; ");
+          qualityWarnings.push(`${filename} (${quality.score}/100 ${quality.grade}): ${summary || "Low document quality detected"}`);
+        }
         totalRedactions += redactions;
         if (chunks.length > 0) {
           if (allDocs.length + chunks.length > MAX_CHUNKS_PER_BATCH) {
@@ -322,6 +369,8 @@ export async function POST(req: Request) {
         indexedFiles,
         skippedFiles,
         fileErrors,
+        qualityReports,
+        qualityWarnings,
         unchangedFiles,
         redactions: totalRedactions,
       }, { status: 207 });
@@ -334,6 +383,8 @@ export async function POST(req: Request) {
       indexedFiles,
       skippedFiles,
       fileErrors,
+      qualityReports,
+      qualityWarnings,
       unchangedFiles,
       redactions: totalRedactions,
     });

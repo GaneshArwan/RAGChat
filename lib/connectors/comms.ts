@@ -53,7 +53,7 @@ export async function fetchDiscordConnector(input: ConnectorPayload): Promise<Co
   const lines = msgs
     .slice()
     .reverse()
-    .filter((m: any) => typeof m.content === "string" && m.content.trim())
+    .filter((m: any) => Boolean(m) && typeof m.content === "string" && m.content.trim())
     .map((m: any) => `[${m.timestamp || ""}] ${m.author?.username || "user"}: ${m.content}`);
 
   if (lines.length === 0) throw new Error("No text messages found in Discord channel");

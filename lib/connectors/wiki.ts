@@ -62,7 +62,7 @@ export async function fetchNotionConnector(input: ConnectorPayload): Promise<Con
     const blocksData = await readResponseJsonBounded(blocksRes, 2 * 1024 * 1024);
     const lines: string[] = [];
 
-    for (const block of blocksData?.results || []) {
+    for (const block of Array.isArray(blocksData?.results) ? blocksData.results : []) {
       const blockData = block?.[block.type];
       const text = extractNotionRichText(blockData?.rich_text);
       if (text) lines.push(text);
@@ -113,10 +113,11 @@ export async function fetchConfluenceConnector(input: ConnectorPayload): Promise
   const docs: ConnectorDocument[] = [];
 
   for (const item of results) {
+    if (!item || typeof item !== "object") continue;
     const html = item?.body?.storage?.value || "";
     const text = htmlToText(html);
     if (!text) continue;
-    const title = item.title || item.id;
+    const title = String(item.title || item.id || "untitled");
     docs.push({
       sourceName: sanitizeConnectorSourceName(`confluence_${title}.md`),
       content: `# ${title}\n\n${text}`,

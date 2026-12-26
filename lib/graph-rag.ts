@@ -282,6 +282,10 @@ export function queryGraphContext(
   userRoles?: string[],
   storeKey?: string
 ): { summary: string; edges: GraphEdge[]; matchedEntities: string[] } {
+  if (!Number.isFinite(limit) || limit <= 0) {
+    return { summary: "", edges: [], matchedEntities: [] };
+  }
+  const safeLimit = Math.floor(limit);
   ensureGraphHydrated();
   const safeTenant = tenantId || "default";
   const scopeKey = makeGraphScopeKey(safeTenant, storeKey);
@@ -342,7 +346,7 @@ export function queryGraphContext(
   const combined = [...hop1];
 
   for (const edge of scopedEdges) {
-    if (combined.length >= limit) break;
+    if (combined.length >= safeLimit) break;
     const key = graphEdgeKey(edge);
     if (seen.has(key)) continue;
     if (neighborhood.has(edge.source.toLowerCase()) || neighborhood.has(edge.target.toLowerCase())) {
@@ -351,7 +355,7 @@ export function queryGraphContext(
     }
   }
 
-  const topEdges = combined.slice(0, limit);
+  const topEdges = combined.slice(0, safeLimit);
   if (topEdges.length === 0) {
     return { summary: "", edges: [], matchedEntities: [] };
   }

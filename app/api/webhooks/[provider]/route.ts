@@ -4,7 +4,7 @@ import { z } from "zod";
 import { Document } from "@langchain/core/documents";
 import { AppConfig, ConfigSchema, isValidPgIdentifier, validateSafeHttpUrl, validateSafePgUrl } from "@/lib/config";
 import { rateLimit } from "@/lib/rate-limit";
-import { getClientIp, isSafeFilename, PayloadTooLargeError, readRequestTextBounded, sanitizeLog } from "@/lib/validation";
+import { formatZodIssues, getClientIp, isSafeFilename, PayloadTooLargeError, readRequestTextBounded, sanitizeLog } from "@/lib/validation";
 import { chunkDocumentsWithContext } from "@/lib/chunking";
 import { getVectorStoreAdapter, resolveDefaultVectorStoreProvider } from "@/lib/vector-store";
 import { getEmbeddings } from "@/lib/embeddings";
@@ -27,7 +27,7 @@ function verifyWebhookSignature(
   rawBody: string,
   provider: string
 ): { valid: boolean; status?: number; reason?: string } {
-  const secret = process.env.WEBHOOK_SECRET;
+  const secret = process.env.WEBHOOK_SECRET?.trim();
   if (!secret) {
     if (process.env.NODE_ENV === "production") {
       return { valid: false, status: 503, reason: "WEBHOOK_SECRET is not configured" };
@@ -83,8 +83,17 @@ function extractWebhookDocs(
 
   if (Array.isArray(payload.documents)) {
     for (const d of payload.documents.slice(0, 50)) {
-      if (typeof d?.filename === "string" && typeof d?.content === "string" && isSafeFilename(d.filename)) {
-        docs.push({ filename: d.filename, content: d.content, section: d.section });
+      if (
+        typeof d?.filename === "string" &&
+        typeof d?.content === "string" &&
+        d.content.trim().length > 0 &&
+        isSafeFilename(d.filename)
+      ) {
+        docs.push({
+          filename: d.filename,
+          content: d.content.slice(0, 500_000),
+          section: typeof d.section === "string" ? d.section.slice(0, 255) : undefined,
+        });
       }
     }
   }
@@ -92,10 +101,15 @@ function extractWebhookDocs(
   if (provider === "github" && payload.repository?.full_name) {
     const repo = sanitizeConnectorSourceName(String(payload.repository.full_name));
     const commits = Array.isArray(payload.commits) ? payload.commits : [];
-    const lines = commits.slice(0, 20).map((c: any) => {
-      const files = [...(c.added || []), ...(c.modified || [])].join(", ");
-      return `- ${String(c.id || "").slice(0, 8)}: ${c.message || ""} [files: ${files}]`;
-    });
+    const lines = commits
+      .slice(0, 20)
+      .filter((c: any): c is Record<string, any> => Boolean(c) && typeof c === "object" && !Array.isArray(c))
+      .map((c) => {
+        const added = Array.isArray(c.added) ? c.added.filter((f: unknown): f is string => typeof f === "string") : [];
+        const modified = Array.isArray(c.modified) ? c.modified.filter((f: unknown): f is string => typeof f === "string") : [];
+        const files = [...added, ...modified].join(", ");
+        return `- ${String(c.id || "").slice(0, 8)}: ${typeof c.message === "string" ? c.message : ""} [files: ${files}]`;
+      });
     if (lines.length > 0) {
       docs.push({
         filename: sanitizeConnectorSourceName(`webhook-github-${repo}.md`),
@@ -244,8 +258,8 @@ export async function POST(
     let vectorConfig: Partial<AppConfig>;
 
     if (docsToSync.length > 0) {
-      const useOpenAiFallback = !!process.env.OPENAI_API_KEY;
-      const fallbackApiKey = process.env.OPENAI_API_KEY || process.env.GOOGLE_API_KEY || "";
+      const useOpenAiFallback = !!process.env.OPENAI_API_KEY?.trim();
+  const fallbackApiKey = process.env.OPENAI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim() || "";
       if (!payload.config && !fallbackApiKey) {
         return NextResponse.json(
           { error: "Webhook config or server OPENAI_API_KEY / GOOGLE_API_KEY is required" },
@@ -265,7 +279,10 @@ export async function POST(
       });
 
       if (!parsedConfig.success) {
-        return NextResponse.json({ error: "Invalid webhook RAG config", details: z.treeifyError(parsedConfig.error) }, { status: 400 });
+        return NextResponse.json(
+        { error: "Invalid webhook RAG config", code: "VALIDATION_ERROR", details: formatZodIssues(parsedConfig.error) },
+        { status: 400 }
+      );
       }
 
       config = parsedConfig.data;

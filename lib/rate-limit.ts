@@ -70,7 +70,12 @@ class StandardDriver implements IRedisClient {
   }
   async get<T>(key: string) {
     const val = await this.client.get(key);
-    return val ? JSON.parse(val) as T : null;
+    if (!val) return null;
+    try {
+      return JSON.parse(val) as T;
+    } catch {
+      return null;
+    }
   }
   async set(key: string, value: any, options?: { px: number }) {
     const str = JSON.stringify(value);
@@ -123,8 +128,10 @@ export async function rateLimit(
   windowMs: number = 60000,
   bucket: string = "global"
 ) {
+  const safeLimit = Number.isFinite(limit) && limit >= 1 ? Math.floor(limit) : 20;
+  const safeWindowMs = Number.isFinite(windowMs) && windowMs >= 1 ? Math.floor(windowMs) : 60000;
   const redis = await getServerRedisClient();
-  const effectiveTtlMs = windowMs;
+  const effectiveTtlMs = safeWindowMs;
   const scopedKey = `${bucket}:${ip}`;
 
   if (redis) {
@@ -134,7 +141,7 @@ export async function rateLimit(
       if (current === 1 || (await redis.pttl(key)) < 0) {
         await redis.pexpire(key, effectiveTtlMs);
       }
-      return current <= limit;
+      return current <= safeLimit;
     } catch (error: any) {
       console.error("[RateLimit] Redis error, fallback to memory:", sanitizeLog(error.message || "Unknown error"));
     } finally {
@@ -145,7 +152,7 @@ export async function rateLimit(
   const now = Date.now();
   if (localRateLimitMap.size >= 2000) {
     for (const [k, entry] of localRateLimitMap.entries()) {
-      if (now - entry.lastReset > windowMs) {
+      if (now - entry.lastReset > safeWindowMs) {
         localRateLimitMap.delete(k);
       }
     }
@@ -164,7 +171,7 @@ export async function rateLimit(
     }
   }
   const userData = localRateLimitMap.get(scopedKey) || { count: 0, lastReset: now };
-  if (now - userData.lastReset > windowMs) {
+  if (now - userData.lastReset > safeWindowMs) {
     userData.count = 0;
     userData.lastReset = now;
   }
@@ -172,5 +179,5 @@ export async function rateLimit(
   // Refresh insertion order so hot rate-limited buckets aren't evicted before idle ones
   localRateLimitMap.delete(scopedKey);
   localRateLimitMap.set(scopedKey, userData);
-  return userData.count <= limit;
+  return userData.count <= safeLimit;
 }

@@ -5,7 +5,7 @@ import { rateLimit } from "@/lib/rate-limit";
 import { ConfigSchema, AppConfig } from "@/lib/config";
 import { Document } from "@langchain/core/documents";
 import { wrapWithProviderCache } from "@/lib/cache";
-import { classifyPublicError, formatZodIssues, sanitizeLog, isSafeFilename, getClientIp, readRequestJsonBounded, PayloadTooLargeError } from "@/lib/validation";
+import { classifyPublicError, formatZodIssues, hasInternalNetworkOrFsLeak, sanitizeLog, isSafeFilename, getClientIp, readRequestJsonBounded, PayloadTooLargeError } from "@/lib/validation";
 import { getVectorStoreAdapter } from "@/lib/vector-store";
 import { computeGroundedness, recordAuditEvent, redactPii, shouldRecordAudit } from "@/lib/security";
 import { resolveAuthContext } from "@/lib/auth";
@@ -15,6 +15,7 @@ import {
   formatNumberedContext,
   executeRetrievalPipeline,
 } from "@/lib/rag-pipeline";
+import { MetadataFilterSchema, matchesMetadataFilter } from "@/lib/metadata";
 
 const CHAT_CLIENT_ERROR_RE = /required|invalid|must be|must use|must not|prohibited|disallowed|blocked|unsupported|malformed|dedicated embedding/i;
 
@@ -36,6 +37,7 @@ const ChatSchema = z.object({
   prompt: z.string().max(32_000).optional(),
   config: ConfigSchema,
   activeFilenames: z.array(z.string().max(255)).max(100).optional(),
+  metadataFilter: MetadataFilterSchema.optional(),
 });
 
 function extractContent(message: z.infer<typeof MessageSchema>): string {
@@ -108,13 +110,13 @@ export async function POST(req: Request) {
       });
     }
     
-    const { messages: schemaMessages, config, activeFilenames } = validationResult.data;
+    const { messages: schemaMessages, config, activeFilenames, metadataFilter } = validationResult.data;
 
     if (config.provider === "custom") {
-      if (!config.baseUrl) {
+      if (!config.baseUrl?.trim()) {
         return jsonError("Base URL is required for custom provider", 400);
       }
-    } else if (!config.apiKey) {
+    } else if (!config.apiKey?.trim()) {
       return jsonError("API Key is required", 401);
     }
 
@@ -142,10 +144,13 @@ export async function POST(req: Request) {
         }))
         .filter(m => m.content.trim().length > 0);
     } else if (validationResult.data.prompt) {
-      messages = [{ role: "user", content: validationResult.data.prompt }];
+      const trimmedPrompt = validationResult.data.prompt.trim();
+      if (trimmedPrompt) {
+        messages = [{ role: "user", content: trimmedPrompt }];
+      }
     }
 
-    if (messages.length === 0 || !messages[messages.length - 1].content) {
+    if (messages.length === 0 || !messages[messages.length - 1].content.trim()) {
       return jsonError("No messages provided", 400);
     }
 
@@ -172,8 +177,8 @@ export async function POST(req: Request) {
       return jsonError("Unauthorized: invalid or missing JWT", 401);
     }
 
-    // Deterministic Sort to maximize Cache Hit Rate (UCO)
-    const sortedActiveFiles = [...activeFilenames].sort((a, b) => a.localeCompare(b));
+    // Deterministic Deduplicated Sort to maximize Cache Hit Rate (UCO)
+    const sortedActiveFiles = Array.from(new Set(activeFilenames)).sort((a, b) => a.localeCompare(b));
 
     const safeModelId = sanitizeLog(config.modelId).replace(/[\r\n]+/g, " ");
     console.log(`[Chat] Incoming: provider=${config.provider}, model=${safeModelId}, activeFiles=${sortedActiveFiles.length}`);
@@ -236,6 +241,9 @@ export async function POST(req: Request) {
             if (config.useCag) {
               console.log(`[Chat] Using CAG mode with deterministic retrieval...`);
               contextDocs = await adapter.getAllByFilenames(scopedActiveFiles, tenantId, userRoles, 1000);
+              if (metadataFilter) {
+                contextDocs = contextDocs.filter((d) => matchesMetadataFilter(d.metadata, metadataFilter));
+              }
               contextDocs = sortDocsDeterministically(dedupeDocs(contextDocs));
 
               const contextText = formatNumberedContext(contextDocs, config.contextFormat || "toon");
@@ -271,6 +279,7 @@ export async function POST(req: Request) {
                 config,
                 rerankKey,
                 rerankBaseUrl,
+                metadataFilter,
               });
 
               contextDocs = retrieval.docs;
@@ -287,6 +296,11 @@ export async function POST(req: Request) {
                 reranked: retrieval.reranked,
                 hops: retrieval.hops,
                 subQueries: retrieval.subQueries,
+                queryIntent: retrieval.queryIntent,
+                parentExpansions: retrieval.parentExpansions,
+                crossRefHits: retrieval.crossRefHits,
+                metadataFilteredOut: retrieval.metadataFilteredOut,
+                avgQualityScore: retrieval.avgQualityScore,
                 trace: retrieval.trace,
                 finalCount: contextDocs.length,
                 tenantId,
@@ -302,6 +316,10 @@ export async function POST(req: Request) {
               filename: doc.metadata.filename,
               page: doc.metadata.page || "N/A",
               section: doc.metadata.section || undefined,
+              headingPath: doc.metadata.headingPath || undefined,
+              docType: doc.metadata.docType || undefined,
+              publishedAt: doc.metadata.publishedAt || undefined,
+              qualityGrade: doc.metadata.qualityGrade || undefined,
               content: doc.pageContent,
             }));
 
@@ -324,10 +342,12 @@ export async function POST(req: Request) {
               ...(providerOptions ? { providerOptions } : {}),
               abortSignal: req.signal,
               onError: ({ error }) => {
+                if (req.signal.aborted) return;
                 streamErrored = true;
                 console.error("[Chat] Stream error:", sanitizeLog((error as any)?.message || "Internal generation error"));
               },
               onFinish: ({ text }) => {
+                if (req.signal.aborted) return;
                 const groundedness = computeGroundedness(text, fullSources);
                 writer.write({ type: 'data-custom', data: { type: 'groundedness', groundedness } });
                 if (shouldRecordAudit(config.enableAuditLog, auth.authMode)) {
@@ -353,10 +373,11 @@ export async function POST(req: Request) {
               result.toUIMessageStream({
                 sendStart: false,
                 onError: (err) => {
+                  if (req.signal.aborted) return "";
                   streamErrored = true;
                   const cleanErr = sanitizeLog((err as any)?.message || "Internal generation error");
                   console.error("[Chat] Model stream error:", cleanErr);
-                  if (CHAT_CLIENT_ERROR_RE.test(cleanErr)) return cleanErr;
+                  if (CHAT_CLIENT_ERROR_RE.test(cleanErr) && !hasInternalNetworkOrFsLeak(cleanErr)) return cleanErr;
                   const classified = classifyPublicError(err, "Internal generation error");
                   if (classified.code !== "INTERNAL_ERROR") {
                     return JSON.stringify({ error: classified.error, code: classified.code, hint: classified.hint });
@@ -366,13 +387,14 @@ export async function POST(req: Request) {
               }) as any
             );
             await Promise.resolve(result.text).catch((err) => {
-              if (!streamErrored) throw err;
+              if (!streamErrored && !req.signal.aborted) throw err;
             });
           } catch (innerError: any) {
+            if (req.signal.aborted) return;
             const cleanMessage = sanitizeLog(innerError?.message || "Internal generation error");
             console.error("[Chat] Stream execution error:", cleanMessage);
             let publicMessage: string;
-            if (CHAT_CLIENT_ERROR_RE.test(cleanMessage)) {
+            if (CHAT_CLIENT_ERROR_RE.test(cleanMessage) && !hasInternalNetworkOrFsLeak(cleanMessage)) {
               publicMessage = cleanMessage;
             } else {
               const classified = classifyPublicError(innerError, "Internal generation error");

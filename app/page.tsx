@@ -156,6 +156,16 @@ export default function RAGChatPage() {
   const [rolesInput, setRolesInput] = useState("member");
   const hasUserSelectedVectorStore = useRef(false);
   const lastOfflineToastRef = useRef<boolean>(false);
+  const uploadStatusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (uploadStatusTimerRef.current) {
+        clearTimeout(uploadStatusTimerRef.current);
+        uploadStatusTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -216,18 +226,30 @@ export default function RAGChatPage() {
     } else if (!config.embeddingApiKey) {
       missing.push("Embedding API Key");
     }
-    if (config.useReranking && config.rerankProvider !== "default") {
-      if (!config.rerankModelId) missing.push("Rerank Model ID");
-      if (config.rerankProvider === "custom" && !config.rerankBaseUrl) missing.push("Custom Rerank Base URL");
-      if (config.rerankProvider !== "custom" && !config.rerankApiKey) missing.push("Rerank API Key");
+    if (config.useReranking) {
+      if (!config.rerankProvider) {
+        missing.push("Rerank Provider");
+      } else if (config.rerankProvider !== "default") {
+        if (!config.rerankModelId) missing.push("Rerank Model ID");
+        if (config.rerankProvider === "custom" && !config.rerankBaseUrl) missing.push("Custom Rerank Base URL");
+        if (config.rerankProvider !== "custom" && !config.rerankApiKey) missing.push("Rerank API Key");
+      }
     }
     if (config.useRedis) {
-      if (config.redisProvider === "standard") {
+      if (!config.redisProvider) {
+        missing.push("Redis Provider");
+      } else if (config.redisProvider === "standard") {
         if (!config.redisHost) missing.push("Redis Host");
+        const port = config.redisPort ?? 6379;
+        if (!Number.isInteger(port) || port < 1 || port > 65535) missing.push("Redis Port (1-65535)");
+        const db = config.redisDb ?? 0;
+        if (!Number.isInteger(db) || db < 0 || db > 15) missing.push("Redis DB Index (0-15)");
       } else {
         if (!config.redisUrl) missing.push("Upstash Redis URL");
         if (!config.redisToken) missing.push("Upstash Redis Token");
       }
+      if ((config.redisRateLimitTtl ?? 60) < 1) missing.push("Redis Rate Limit TTL (>= 1s)");
+      if ((config.redisCacheTtl ?? 3600) < 60) missing.push("Redis Cache TTL (>= 60s)");
     }
     return missing;
   };
@@ -273,6 +295,7 @@ export default function RAGChatPage() {
           signal: controller.signal,
         });
         const data = await safeReadJson(response);
+        if (controller.signal.aborted) return;
         if (!hasUserSelectedVectorStore.current && data?.defaultProvider) {
           setConfig((prev) =>
             prev.vectorStoreProvider === data.defaultProvider
@@ -348,6 +371,7 @@ export default function RAGChatPage() {
         });
         if (response.ok) {
           const data = await safeReadJson(response);
+          if (controller.signal.aborted) return;
           setIndexedDocuments(
             Array.isArray(data.documents)
               ? data.documents.map((name: string) => ({ name, active: true }))
@@ -355,6 +379,7 @@ export default function RAGChatPage() {
           );
         } else {
           const errData = await safeReadJson(response);
+          if (controller.signal.aborted) return;
           setIndexedDocuments([]);
           pushToast(
             parseApiErrorPayload(errData, {
@@ -470,6 +495,10 @@ export default function RAGChatPage() {
 
   const handleFileUpload = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (uploadStatusTimerRef.current) {
+      clearTimeout(uploadStatusTimerRef.current);
+      uploadStatusTimerRef.current = null;
+    }
     
     if (!isConfigComplete) {
       setShowFieldErrors(true);
@@ -522,7 +551,7 @@ export default function RAGChatPage() {
       const response = await fetch("/api/upload", { method: "POST", body: formData });
       if (response.ok) {
         const data = await safeReadJson(response);
-        const uploadedNames: string[] = Array.isArray(data.indexedFiles) && data.indexedFiles.length > 0
+        const uploadedNames: string[] = Array.isArray(data.indexedFiles)
           ? data.indexedFiles
           : Array.from(files).map(f => f.name);
         const staleFailed: string[] = Array.isArray(data.staleCleanupFailed) ? data.staleCleanupFailed : [];
@@ -534,6 +563,18 @@ export default function RAGChatPage() {
           return updated;
         });
         const fileErrors: string[] = Array.isArray(data.fileErrors) ? data.fileErrors : [];
+        const qualityWarnings: string[] = Array.isArray(data.qualityWarnings) ? data.qualityWarnings : [];
+        if (qualityWarnings.length > 0) {
+          pushToast({
+            type: "warning",
+            title: "Document Quality Warnings",
+            code: "DOC_QUALITY_WARNING",
+            source: "POST /api/upload",
+            message: `Auto-repair ran where possible. ${qualityWarnings.length} file(s) had quality warnings.`,
+            details: qualityWarnings,
+            hint: "For scanned PDFs or high OCR noise, run OCR before re-uploading.",
+          });
+        }
         if (isPartial) {
           pushToast({
             type: "warning",
@@ -562,7 +603,13 @@ export default function RAGChatPage() {
             message: data.message || `Indexed ${uploadedNames.length} file(s).`,
           });
         }
-        setTimeout(() => setUploadStatus(null), 3000);
+        if (uploadStatusTimerRef.current) {
+          clearTimeout(uploadStatusTimerRef.current);
+        }
+        uploadStatusTimerRef.current = setTimeout(() => {
+          setUploadStatus(null);
+          uploadStatusTimerRef.current = null;
+        }, 3000);
         setFiles(null);
       } else {
         const error = await safeReadJson(response);
@@ -668,7 +715,9 @@ export default function RAGChatPage() {
     if (!m || m.role === "user") return null;
     if (m.parts && Array.isArray(m.parts)) {
       const dataPart = m.parts.find((p: any) => p && typeof p === 'object' && p.type === 'data-custom' && p.data?.type === 'sources');
-      return dataPart?.data?.sources || null;
+      return Array.isArray(dataPart?.data?.sources) && dataPart.data.sources.length > 0
+        ? dataPart.data.sources
+        : null;
     }
     return null;
   };
@@ -1171,7 +1220,10 @@ export default function RAGChatPage() {
                             step={0.05}
                             className="w-full accent-emerald-600 cursor-pointer mt-2"
                             value={config.similarityThreshold ?? 0.3}
-                            onChange={(e) => setConfig({ ...config, similarityThreshold: parseFloat(e.target.value) })}
+                            onChange={(e) => {
+                              const v = parseFloat(e.target.value);
+                              setConfig({ ...config, similarityThreshold: Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.3 });
+                            }}
                           />
                         </div>
                       </div>
@@ -1467,6 +1519,11 @@ export default function RAGChatPage() {
                           {pipeline.vectorStore}
                         </span>
                       )}
+                      {pipeline.queryIntent && (
+                        <span className="px-2.5 py-1 rounded-full bg-cyan-500/10 text-cyan-800 dark:text-cyan-300 border border-cyan-500/20">
+                          {pipeline.queryIntent}
+                        </span>
+                      )}
                       {pipeline.wasRewritten && (
                         <span title={pipeline.rewrittenQuery || ""} className="px-2.5 py-1 rounded-full bg-teal-500/10 text-teal-800 dark:text-teal-300 border border-teal-500/20 cursor-help">
                           Query Rewritten
@@ -1524,7 +1581,15 @@ export default function RAGChatPage() {
                             grouped.set(key, entry);
                           }
                           entry.indices.push(num);
-                          entry.snippets.push({ page: s.page, section: s.section, content: s.content, index: num });
+                          entry.snippets.push({
+                            page: s.page,
+                            section: s.section,
+                            headingPath: s.headingPath,
+                            docType: s.docType,
+                            publishedAt: s.publishedAt,
+                            content: s.content,
+                            index: num,
+                          });
                         });
 
                         return Array.from(grouped.values()).map((group: any, gIdx: number) => {
@@ -1561,9 +1626,14 @@ export default function RAGChatPage() {
                                     </div>
                                     <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 uppercase">Page: {snip.page}</span>
                                   </div>
-                                  {snip.section && (
+                                  {(snip.headingPath || snip.section) && (
                                     <p className="text-[10px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300 truncate">
-                                      {snip.section}
+                                      {snip.headingPath || snip.section}
+                                    </p>
+                                  )}
+                                  {(snip.docType || snip.publishedAt) && (
+                                    <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                                      {[snip.docType, snip.publishedAt].filter(Boolean).join(" · ")}
                                     </p>
                                   )}
                                   <p className="text-xs leading-relaxed font-medium line-clamp-4 text-slate-700 dark:text-emerald-50/90">&ldquo;{snip.content}&rdquo;</p>

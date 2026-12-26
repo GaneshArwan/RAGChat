@@ -4,7 +4,7 @@ import path from "node:path";
 import Redis from "ioredis";
 import { formatChromaCollectionName, IVectorStoreAdapter } from "./vector-store";
 import { deleteGraphByDoc } from "./graph-rag";
-import { sanitizeLog } from "./validation";
+import { classifyPublicError, sanitizeLog } from "./validation";
 
 export type JobStatus = "queued" | "running" | "completed" | "failed";
 
@@ -30,6 +30,7 @@ export interface DeltaCheckOptions {
   allowedRoles?: string[];
   enablePiiRedaction?: boolean;
   existsInStore?: boolean;
+  metadataOverrides?: unknown;
 }
 
 const MAX_JOBS = 200;
@@ -369,6 +370,19 @@ export function computeStoreKey(
   return `${prov}:${storeIndex?.trim() || "default"}${urlSuffix}`;
 }
 
+function canonicalizeJson(value: unknown): string {
+  if (value === null || value === undefined) return "null";
+  if (typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalizeJson(item)).join(",")}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj)
+    .filter((k) => obj[k] !== undefined)
+    .sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalizeJson(obj[k])}`).join(",")}}`;
+}
+
 /**
  * Non-destructive delta-sync check: returns whether file changed for the given store/URL/ACL/PII config.
  */
@@ -383,7 +397,9 @@ export function checkDeltaHash(
   const storeKey = computeStoreKey(adapter.provider, options?.storeIndex, options?.storeUrl);
   const key = makeHashKey(tenantId, filename, storeKey);
   const normalizedRoles = [...(options?.allowedRoles || [])].sort();
-  const hashInput = `${content}\0${JSON.stringify(normalizedRoles)}\0${options?.enablePiiRedaction ? "1" : "0"}`;
+  const canonicalMeta = options?.metadataOverrides ? canonicalizeJson(options.metadataOverrides) : "";
+  const metaSuffix = canonicalMeta && canonicalMeta !== "{}" ? `\0${canonicalMeta}` : "";
+  const hashInput = `${content}\0${JSON.stringify(normalizedRoles)}\0${options?.enablePiiRedaction ? "1" : "0"}${metaSuffix}`;
   const hash = computeContentHash(hashInput);
   if (options?.existsInStore === false) {
     return { changed: true, hash, storeKey, hadExisting: false };
@@ -502,10 +518,17 @@ export async function prepareStaleCleanup(
   await adapter.deleteByFilename(filename, tenantId).catch(() => {});
   deleteGraphByDoc(filename, tenantId, storeKey);
   if (hadExisting) {
+    ensureHashesHydrated();
     const key = makeHashKey(tenantId, filename, storeKey);
+    const legacyKey = `${tenantId}::${filename}`;
     contentHashRegistry.delete(key);
-    if (clearLegacyKey) contentHashRegistry.delete(`${tenantId}::${filename}`);
+    if (clearLegacyKey) contentHashRegistry.delete(legacyKey);
     persistHashes();
+    const redisKeys = [
+      `dochash:${key}`,
+      ...(clearLegacyKey && legacyKey !== key ? [`dochash:${legacyKey}`] : []),
+    ];
+    await withHashRedisClient((client) => client.del(...redisKeys));
   }
 }
 
@@ -596,8 +619,6 @@ export function clearContentHash(tenantId: string, filename: string, storeKey?: 
   persistHashes();
 }
 
-const JOB_CLIENT_ERROR_RE = /required|invalid|must be|must use|must not|prohibited|disallowed|only read-only|unbalanced|blocked|unsupported|malformed|dedicated embedding|exceeds .* limit|currently locked|lock unavailable|stale version cleanup failed|no valid|returned 0 rows|empty response|no readable|no redis keys|queue capacity/i;
-
 export function enqueueIngestJob(
   tenantId: string,
   source: string,
@@ -666,7 +687,7 @@ export function enqueueIngestJob(
           const rawMsg = sanitizeLog(err?.message || "Ingestion job failed");
           console.error(`[Jobs] Job ${id} failed:`, rawMsg);
           job.status = "failed";
-          job.error = JOB_CLIENT_ERROR_RE.test(rawMsg) ? rawMsg : "Ingestion job failed";
+          job.error = classifyPublicError(err, "Ingestion job failed").error;
           job.updatedAt = new Date().toISOString();
           return;
         }
@@ -687,5 +708,6 @@ export function getJob(id: string): IngestJob | null {
 export function listJobs(tenantId?: string, limit: number = 50): IngestJob[] {
   const all = Array.from(jobRegistry.values()).reverse();
   const filtered = tenantId ? all.filter(j => j.tenantId === tenantId) : all;
-  return filtered.slice(0, Math.max(1, Math.min(200, limit)));
+  const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(200, Math.floor(limit))) : 50;
+  return filtered.slice(0, safeLimit);
 }
