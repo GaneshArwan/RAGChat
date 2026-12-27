@@ -411,12 +411,12 @@ export class QdrantAdapter implements IVectorStoreAdapter {
   }
 
   private async fetchQdrant(path: string, init?: RequestInit, timeoutMs: number = 15000): Promise<Response> {
-    const target = `${this.url}${path}`;
     const reqInit: RequestInit = { ...init, headers: this.headers() };
     if (this.isClientUrl) {
-      return await safeFetch(target, reqInit, timeoutMs);
+      return await safeFetch(`${this.url}${path}`, reqInit, timeoutMs);
     }
-    return await fetch(target, {
+    const envBase = normalizeCleanBaseUrl(process.env.QDRANT_URL?.trim() || "", "Qdrant URL");
+    return await fetch(`${envBase}${path}`, {
       ...reqInit,
       redirect: "manual",
       signal: AbortSignal.timeout(timeoutMs),
@@ -808,12 +808,15 @@ export class PineconeAdapter implements IVectorStoreAdapter {
   }
 
   private async fetchPinecone(path: string, init?: RequestInit, timeoutMs: number = 15000): Promise<Response> {
-    const target = `${this.host}${path}`;
     const reqInit: RequestInit = { ...init, headers: this.headers() };
     if (this.isClientUrl) {
-      return await safeFetch(target, reqInit, timeoutMs);
+      return await safeFetch(`${this.host}${path}`, reqInit, timeoutMs);
     }
-    return await fetch(target, {
+    const envBase = normalizeCleanBaseUrl(
+      process.env.PINECONE_HOST || process.env.PINECONE_INDEX_HOST || "",
+      "Pinecone URL"
+    );
+    return await fetch(`${envBase}${path}`, {
       ...reqInit,
       redirect: "manual",
       signal: AbortSignal.timeout(timeoutMs),
