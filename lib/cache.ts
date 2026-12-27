@@ -173,11 +173,28 @@ async function getRedisClient(config: AppConfig): Promise<IRedisClient | null> {
 const localGeminiCacheRegistry = new Map<string, { resourceName: string, expiresAt: number }>();
 const inFlightGeminiCaches = new Map<string, Promise<string | null>>();
 
+const apiKeyNamespaceMemo = new Map<string, string>();
+
+function deriveApiKeyNamespace(apiKey: string): string {
+  const memo = apiKeyNamespaceMemo.get(apiKey);
+  if (memo) return memo;
+  const derived = crypto
+    .pbkdf2Sync(apiKey, "ragchat-cache-ns-v1", 100_000, 16, "sha256")
+    .toString("hex")
+    .slice(0, 16);
+  if (apiKeyNamespaceMemo.size >= 64) apiKeyNamespaceMemo.clear();
+  apiKeyNamespaceMemo.set(apiKey, derived);
+  return derived;
+}
+
 function getContextHash(context: string, config: AppConfig): string {
-  const keyHash = crypto.createHash("sha256").update(config.apiKey || "").digest("hex").slice(0, 16);
   const tenantId = config.tenantId || "default";
-  const data = `${config.provider}-${config.modelId}-${tenantId}-${keyHash}-${context}`;
-  return crypto.createHash("sha256").update(data).digest("hex");
+  const contentDigest = crypto
+    .createHash("sha256")
+    .update(`${config.provider}-${config.modelId}-${tenantId}-${context}`)
+    .digest("hex");
+  const keyNs = deriveApiKeyNamespace(config.apiKey || "");
+  return `${contentDigest.slice(0, 48)}:${keyNs}`;
 }
 
 async function getCachedResource(hash: string, config: AppConfig): Promise<{ resourceName: string, expiresAt: number } | null> {

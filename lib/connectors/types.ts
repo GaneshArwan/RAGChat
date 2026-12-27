@@ -658,10 +658,10 @@ export function htmlToText(html: string): string {
     .replace(/<\/(p|div|li|h[1-6]|tr|br|section|article)>/gi, "\n")
     .replace(/<[^<>]+>/g, " ")
     .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
     .replace(/&quot;/gi, "\"")
+    .replace(/&amp;/gi, "&")
     .replace(/[ \t]+/g, " ");
   return out
     .split("\n")

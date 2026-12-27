@@ -5452,6 +5452,13 @@ test("93. Bug-Hunt Loop Turn 8: scripts/dev.mjs IPv6 loopback bracket stripping 
   );
 });
 
+test("code scanning fixes: htmlToText decodes &amp; last so entities are not double-unescaped", () => {
+  assert.equal(
+    connectorTypes.htmlToText("<p>&amp;lt;b&amp;gt; &amp;amp; &lt;i&gt; &quot;q&quot;</p>"),
+    "&lt;b&gt; &amp; <i> \"q\""
+  );
+});
+
 test("94. Domain Deep-Dive (A-D): start-app.ps1 PORT/bounds, nosql-search clampRows & null guards, TOON CRLF strip, JWT finite ttlSeconds, worker null-hit guard", () => {
   const startSrc = fs.readFileSync("start-app.ps1", "utf8");
   assert.ok(
