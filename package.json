@@ -11,7 +11,7 @@
     "test": "node scripts/run-tests.mjs"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^3.0.146",
+    "@ai-sdk/anthropic": "^4.0.129",
     "@ai-sdk/google": "^3.0.152",
     "@ai-sdk/openai": "^3.0.147",
     "@ai-sdk/react": "^4.0.218",
