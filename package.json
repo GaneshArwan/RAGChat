@@ -13,7 +13,7 @@
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.146",
     "@ai-sdk/google": "^3.0.152",
-    "@ai-sdk/openai": "^3.0.147",
+    "@ai-sdk/openai": "^4.0.145",
     "@ai-sdk/react": "^4.0.218",
     "@anthropic-ai/sdk": "^1.25.0",
     "@google/generative-ai": "^0.24.1",
